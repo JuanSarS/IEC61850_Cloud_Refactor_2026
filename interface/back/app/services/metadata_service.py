@@ -1,83 +1,62 @@
 import time
-from typing import Dict, List
+from threading import Lock
 
 from app.schema import DEFAULT_VIEWS, PROJECT_SCHEMA
 from app.utils.flux_utils import escape_flux_string
 
 
 class MetadataService:
-    def __init__(self, influx_service, cache_ttl_sec: int) -> None:
+    def __init__(self, influx_service, cache_ttl_sec):
         self.influx_service = influx_service
-        self.cache_ttl_sec = max(120, cache_ttl_sec)
+        self.cache_ttl_sec = max(20, cache_ttl_sec)
         self._cache = None
-        self._cache_at = 0.0
+        self._cache_at = float("-inf")
+        self._lock = Lock()
 
-    def _query_values(self, flux: str) -> List[str]:
-        values = []
-        seen = set()
-        for record in self.influx_service.query_stream(flux):
-            value = record.values.get("_value")
-            if value is None:
-                continue
-            text = str(value)
-            if text in seen:
-                continue
-            seen.add(text)
-            values.append(text)
-        return sorted(values)
-
-    def _fetch_field_keys(self, measurement: str) -> List[str]:
-        safe_measurement = escape_flux_string(measurement)
-        flux = (
-            'import "influxdata/influxdb/schema"\n'
-            f'schema.fieldKeys(bucket: "{escape_flux_string(self.influx_service.bucket)}", '
-            f'predicate: (r) => r._measurement == "{safe_measurement}", start: -10m)'
-        )
-        return self._query_values(flux)
-
-    def _fetch_tag_values(self, measurement: str, tag: str) -> List[str]:
-        safe_measurement = escape_flux_string(measurement)
-        safe_tag = escape_flux_string(tag)
-        flux = (
-            'import "influxdata/influxdb/schema"\n'
-            f'schema.tagValues(bucket: "{escape_flux_string(self.influx_service.bucket)}", '
-            f'tag: "{safe_tag}", predicate: (r) => r._measurement == "{safe_measurement}", start: -10m)'
-        )
-        return self._query_values(flux)
-
-    def get_schema(self, force_refresh: bool = False) -> Dict:
-        now = time.time()
-        if self._cache and not force_refresh and (now - self._cache_at) < self.cache_ttl_sec:
+    def get_schema(self, force_refresh=False):
+        with self._lock:
+            now = time.monotonic()
+            age = now - self._cache_at
+            if self._cache and age < (5 if force_refresh else self.cache_ttl_sec):
+                return self._cache
+            bucket = escape_flux_string(self.influx_service.bucket)
+            queries = [
+                ("points", "MeasurePoint", "-24h",
+                 'r._measurement == "Measurements" or r._measurement == "ClarkeMeasurements" or '
+                 'r._measurement == "Harmonics" or r._measurement == "HarmonicSpectra" or r._measurement == "HarmonicEstimation"'),
+                ("consumer", "consumer", "-10m", 'r._measurement == "latency" or r._measurement == "throughput"'),
+                ("topic", "topic", "-10m", 'r._measurement == "latency" or r._measurement == "throughput"'),
+            ]
+            flux = ['import "influxdata/influxdb/schema"']
+            for output, tag, duration, predicate in queries:
+                flux.append(f'schema.tagValues(bucket: "{bucket}", tag: "{tag}", start: {duration}, '
+                            f'predicate: (r) => {predicate}) |> limit(n: 1000) |> yield(name: "{output}")')
+            tags = {key: set() for key, *_ in queries}
+            for record in self.influx_service.query_stream("\n".join(flux)):
+                result, value = record.values.get("result"), record.values.get("_value")
+                if result in tags and value is not None:
+                    tags[result].add(str(value))
+            tags = {name: sorted(values) for name, values in tags.items()}
+            dynamic = {
+                "MeasurePoint": tags["points"], "consumer": tags["consumer"], "topic": tags["topic"],
+                "signal": ["voltages", "currents"], "phase": ["A", "B", "C"],
+                "order": [str(order) for order in range(1, 51)],
+            }
+            measurements = {
+                name: {
+                    "expected_tags": definition["tags"], "expected_fields": definition["fields"],
+                    "discovered_fields": definition["fields"],
+                    "discovered_tag_values": {tag: dynamic.get(tag, []) for tag in definition["tags"]},
+                    "default_view": DEFAULT_VIEWS.get(name, {}),
+                }
+                for name, definition in PROJECT_SCHEMA.items()
+            }
+            self._cache = {
+                "bucket": self.influx_service.bucket, "org": self.influx_service.org, "measurements": measurements,
+                "generated_at_epoch_ms": int(time.time() * 1000),
+            }
+            self._cache_at = time.monotonic()
             return self._cache
 
-        measurements = {}
-        for name, schema_def in PROJECT_SCHEMA.items():
-            dynamic_tag_values = {}
-            for tag in schema_def["tags"]:
-                dynamic_tag_values[tag] = self._fetch_tag_values(name, tag)
-
-            measurements[name] = {
-                "expected_tags": schema_def["tags"],
-                "expected_fields": schema_def["fields"],
-                "discovered_fields": self._fetch_field_keys(name),
-                "discovered_tag_values": dynamic_tag_values,
-                "default_view": DEFAULT_VIEWS.get(name, {}),
-            }
-
-        schema = {
-            "bucket": self.influx_service.bucket,
-            "org": self.influx_service.org,
-            "measurements": measurements,
-            "generated_at_epoch_ms": int(now * 1000),
-        }
-        self._cache = schema
-        self._cache_at = now
-        return schema
-
-    def get_measure_points(self) -> List[str]:
-        schema = self.get_schema()
-        points = set()
-        for _, definition in schema["measurements"].items():
-            values = definition["discovered_tag_values"].get("MeasurePoint", [])
-            points.update(values)
-        return sorted(points)
+    def get_measure_points(self):
+        return self.get_schema()["measurements"]["Measurements"]["discovered_tag_values"]["MeasurePoint"]

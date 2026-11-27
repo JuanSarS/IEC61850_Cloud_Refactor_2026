@@ -1,0 +1,10 @@
+**
+!interface/
+!interface/back/
+!interface/back/app/
+!interface/back/app/**/
+!interface/back/app/**/*.py
+!interface/back/run.py
+!interface/back/requirements.txt
+!signal_processing/
+!signal_processing/*.py

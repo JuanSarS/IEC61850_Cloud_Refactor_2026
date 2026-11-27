@@ -514,6 +514,9 @@ def frame_matches_filters(
 
 
 # --- Minimal Kafka compatibility layer (the IEC 61850 parser above is unchanged) ---
+KAFKA_MESSAGE_MAX_BYTES = 16_000_000
+
+
 class KafkaOutput:
     """Kafka gateway: logical samples -> configurable envelopes; local producer only.
 
@@ -528,7 +531,10 @@ class KafkaOutput:
             "bootstrap.servers": bootstrap,
             "client.id": "sv-local",
             "queue.buffering.max.messages": 100000,
-            "message.max.bytes": 16000000,
+            "message.max.bytes": KAFKA_MESSAGE_MAX_BYTES,
+            "queue.buffering.max.kbytes": 32768,
+            "enable.idempotence": True,
+            "delivery.timeout.ms": 45000,
             "compression.type": "gzip",
             "linger.ms": 10,
         })
@@ -539,11 +545,15 @@ class KafkaOutput:
         self.source_name = "unknown"
         self.producer_id = f"local-{socket.gethostname()}-{os.getpid()}"
         self.delivery_errors = 0
+        self.samples_captured = 0
+        self.samples_delivery_failed = 0
+        self.synthetic_dropped = 0
         self.samples_offered = 0
         self.messages_offered = 0
         self.samples_acked = 0
         self._last_metrics = time.monotonic()
         self._last_samples = 0
+        self._last_captured = 0
         self._last_messages = 0
         self._last_acked = 0
         self.batch = SampleBatchBuffer(batch_size, self._emit_data)
@@ -551,6 +561,7 @@ class KafkaOutput:
     def _delivery(self, error, message, count):
         if error:
             self.delivery_errors += 1
+            self.samples_delivery_failed += count
             print(f"[kafka-delivery-error] {error}", file=sys.stderr)
         else:
             self.samples_acked += count
@@ -566,13 +577,17 @@ class KafkaOutput:
         raise BufferError('Kafka producer queue full after retries')
 
     def _emit_data(self, message, count):
+        message["producerKafkaEnqueueTime"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(payload) > KAFKA_MESSAGE_MAX_BYTES - 1024:
+            raise ValueError("Kafka payload too large; reduce --batch-size or omit raw SV data")
         self._produce(
             self.topic, payload,
             callback=lambda error, msg, n=count: self._delivery(error, msg, n),
             key=str(message.get('MeasurePoint', 'UNKNOWN')).encode(),
         )
         self.messages_offered += 1
+        self.samples_offered += count
 
     def _heartbeat(self, active=True, force=False):
         now = time.monotonic()
@@ -585,6 +600,10 @@ class KafkaOutput:
             "schema": "iec.activity.v1", "role": "producer", "component": self.producer_id,
             "mode": self.source_name, "active": bool(active),
             "samples_per_s": round((self.samples_offered-self._last_samples)/elapsed, 2),
+            "captured_samples_per_s": round((self.samples_captured-self._last_captured)/elapsed, 2),
+            "samples_captured": self.samples_captured, "samples_offered": self.samples_offered,
+            "samples_acked": self.samples_acked, "samples_delivery_failed": self.samples_delivery_failed,
+            "synthetic_dropped": self.synthetic_dropped,
             "kafka_messages_per_s": round((self.messages_offered-self._last_messages)/elapsed, 2),
             "acked_samples_per_s": round((self.samples_acked-self._last_acked)/elapsed, 2),
             "batch_size": self.batch_size, "delivery_errors": self.delivery_errors,
@@ -597,6 +616,7 @@ class KafkaOutput:
             print(f'[observer-warning] unable to publish metrics: {exc}', file=sys.stderr)
         print('[producer-rate] ' + json.dumps(metric, ensure_ascii=False))
         self._last_samples = self.samples_offered
+        self._last_captured = self.samples_captured
         self._last_messages = self.messages_offered
         self._last_acked = self.samples_acked
         self._last_metrics = now
@@ -630,16 +650,20 @@ class KafkaOutput:
                 message["sv_raw"] = obj["sv"]
             self.send(message)
 
+    def note_synthetic_drop(self):
+        self.samples_captured += 1
+        self.synthetic_dropped += 1
+
     def send(self, message):
+        self.samples_captured += 1
         self.batch.add(message)
-        self.samples_offered += 1
         self._heartbeat()
 
     def close(self):
         self.batch.flush()
-        waiting = self.producer.flush(30)
+        self.producer.flush(30)
         self._heartbeat(active=False, force=True)
-        waiting += self.producer.flush(10)
+        waiting = self.producer.flush(15)
         if waiting or self.delivery_errors:
             raise RuntimeError(f"Kafka incomplete: queued={waiting}, delivery_errors={self.delivery_errors}")
 
@@ -1000,9 +1024,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--comtrade-dir", default=str(Path(__file__).resolve().parent / "producer" / "comtrades"))
     p.add_argument("--comtrade-file", default=None, help="Noninteractive .cfg filename within --comtrade-dir")
     p.add_argument("--comtrade-loop", action="store_true", help="Repeat the selected COMTRADE until Ctrl+C")
-    p.add_argument("--comtrade-rate", type=float, default=4800.0, help="Replay logical samples/s; native COMTRADE sampling rate retained in metadata")
+    p.add_argument("--comtrade-rate", type=float, default=4800.0, help="Replay samples/s after anti-aliasing resampling (default: 4800)")
     p.add_argument("--dummy-duration", type=float, default=10.0, help="Seconds of mock streaming (default 10)")
     p.add_argument("--dummy-scenario", choices=["fault", "harmonics", "mixed"], default="mixed")
+    p.add_argument("--dummy-profile", choices=["steady", "variable"], default="steady")
     return p
 
 
@@ -1052,7 +1077,7 @@ def main() -> int:
             run_comtrade_replay(kafka_output, args.comtrade_dir, args.comtrade_file, args.comtrade_rate, loop=args.comtrade_loop)
         elif args.dummy_4800:
             from producer.dummy_4800 import run_dummy_4800
-            run_dummy_4800(kafka_output, args.dummy_duration, args.dummy_scenario)
+            run_dummy_4800(kafka_output, args.dummy_duration, args.dummy_scenario, args.dummy_profile)
         elif args.pcap:
             run_pcap(args, consumer)
         else:

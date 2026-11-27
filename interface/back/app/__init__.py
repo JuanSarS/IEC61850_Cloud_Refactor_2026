@@ -6,6 +6,8 @@ from dotenv import load_dotenv
 from flask import Flask
 from flask_cors import CORS
 
+from app.api.harmonics import bp as harmonics_bp
+from app.services.harmonics_service import HarmonicService
 from app.api.health import bp as health_bp
 from app.api.metadata import bp as metadata_bp
 from app.api.series import bp as series_bp
@@ -22,7 +24,7 @@ def _load_environment() -> None:
         load_dotenv(env_file)
         return
 
-    # Local runs from Cloud/interface/back often need Cloud/interface/.env.
+    # Local runs can load an environment file from interface/back or interface.
     back_dir = Path(__file__).resolve().parents[1]
     load_dotenv(back_dir / ".env")
     load_dotenv(back_dir.parent / ".env")
@@ -59,6 +61,7 @@ def create_app() -> Flask:
         default_max_points=settings.default_max_points,
         max_query_points=settings.max_query_points,
         sample_interval_us=settings.sample_interval_us,
+        measure_point_units=settings.measure_point_units,
     )
 
     CORS(
@@ -67,6 +70,11 @@ def create_app() -> Flask:
         supports_credentials=False,
     )
 
+    app.extensions["harmonic_service"] = HarmonicService(
+        influx_service, settings.measure_point_units, max_ms=settings.harm_analysis_max_ms,
+        max_samples=settings.harm_analysis_max_samples,
+    )
+    app.register_blueprint(harmonics_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(metadata_bp)
     app.register_blueprint(series_bp)

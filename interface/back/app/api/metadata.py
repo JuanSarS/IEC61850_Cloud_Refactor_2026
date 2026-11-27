@@ -36,8 +36,8 @@ def schema_metadata():
         schema = metadata_service.get_schema(force_refresh=force_refresh)
         return jsonify(schema)
     except Exception as exc:
-        current_app.logger.exception("Failed to load schema metadata")
-        return jsonify({"error": "Failed to query InfluxDB", "detail": str(exc)}), 502
+        current_app.logger.warning("metadata query failed (%s)", type(exc).__name__)
+        return jsonify({"error": "Failed to query InfluxDB"}), 502
 
 
 @bp.get("/measure-points")
@@ -59,5 +59,5 @@ def measure_points():
         values = metadata_service.get_measure_points()
         return jsonify({"measure_points": values})
     except Exception as exc:
-        current_app.logger.exception("Failed to load measure points")
-        return jsonify({"error": "Failed to query InfluxDB", "detail": str(exc)}), 502
+        current_app.logger.warning("measure point query failed (%s)", type(exc).__name__)
+        return jsonify({"error": "Failed to query InfluxDB"}), 502

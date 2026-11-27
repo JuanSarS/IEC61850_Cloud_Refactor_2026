@@ -8,7 +8,8 @@ param(
 )
 $ErrorActionPreference='Stop'
 $Root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$state=Join-Path $PSScriptRoot '.state.json'
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
 if(Test-Path $state){
  $s=Get-Content $state -Raw | ConvertFrom-Json
  if(-not $PSBoundParameters.ContainsKey('Profile')){$Profile=$s.Profile}
@@ -76,7 +77,7 @@ $uiip=(CallAws -cmd @('ec2','describe-instances','--instance-ids',$o['InterfaceI
 $ui="http://${uiip}:8080"
 Write-Host "[SMOKE] Interface: $ui"
 try{
- $web=Invoke-WebRequest -UseBasicParsing -Uri "$ui/api/v1/meta/schema" -TimeoutSec 20
+ $web=Invoke-WebRequest -UseBasicParsing -Uri "$ui/api/v1/health" -TimeoutSec 20
  if($web.StatusCode -ne 200){throw "HTTP $($web.StatusCode)"}
  Write-Host '[PASS] UI web/API'
 }catch{throw "[FAIL] Public web/API: $_"}
@@ -95,7 +96,7 @@ if($ProducerMode -ne 'None'){
   & python @args
   if($LASTEXITCODE -ne 0){throw "Producer exited with code $LASTEXITCODE"}
  }finally{Pop-Location}
- Write-Host '[SMOKE] Sleeping 12 s for async Influx flush and Loki delivery...'
+ Write-Host '[SMOKE] Sleeping 12 s for consumer persistence and Loki delivery...'
  Start-Sleep -Seconds 12
  $measure='MOCK_GE_MU_4800'
  if($ProducerMode -eq 'Comtrade'){

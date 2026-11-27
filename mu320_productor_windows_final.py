@@ -27,6 +27,9 @@ from datetime import datetime, timezone, timedelta
 from collections import Counter
 from pathlib import Path
 
+from producer.mu320_kafka import Publisher
+from producer.runtime_config import load_producer_env
+
 MAC_DST = bytes.fromhex('010ccd040117')
 SV_ETHERTYPE = 0x88BA
 APPID = 0x4001
@@ -531,76 +534,6 @@ class Sequence:
         self.high=idx if self.high is None else max(idx,self.high)
         return idx,gap,state
 
-class Publisher:
-    """Kafka por muestra; lotes de hasta 48 en cola. Registros sin PTP y fallos a disco."""
-    def __init__(self,a,stop):
-        self.a=a; self.stop=stop; self.q=queue.Queue(a.queue_batches); self.c=Counter(); self.failure=None
-        self.kafka=None; self.local=None; self.t=None
-        if a.transport=='kafka':
-            from confluent_kafka import Producer
-            cfg={'bootstrap.servers':a.target,'enable.idempotence':True,'acks':'all','linger.ms':5,'message.timeout.ms':20000,'compression.type':'lz4'}
-            for k,e in [('security.protocol','KAFKA_SECURITY_PROTOCOL'),('sasl.mechanism','KAFKA_SASL_MECHANISM'),('sasl.username','KAFKA_USER'),('sasl.password','KAFKA_PASSWORD'),('ssl.ca.location','KAFKA_SSL_CA_LOCATION')]:
-                if os.getenv(e): cfg[k]=os.environ[e]
-            self.kafka=Producer(cfg)
-        self.local=open(a.spool,'ab',buffering=1024*1024)
-        self.t=threading.Thread(target=self.run,name='kafka-sender'); self.t.start()
-    def spool(self,b): self.local.write(b+b'\n'); self.c['spooled']+=1
-    def ack(self,err,msg):
-        if err is None: self.c['kafka_acks']+=1
-        else:
-            self.c['kafka_delivery_error']+=1; self.spool(msg.value()); self.failure='Kafka delivery error'; self.stop.set()
-    def run(self):
-        try:
-            while True:
-                try: batch=self.q.get(timeout=.1)
-                except queue.Empty:
-                    if self.kafka: self.kafka.poll(0)
-                    continue
-                if batch is None: break
-                for r in batch:
-                    r['producerSentTime']=datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M:%S.%f')
-                    r['producer_timestamp_source']='WINDOWS_SYSTEM_CLOCK_NOT_PTP'
-                    r['producer_enqueue_delay_us']=max(0,(time.perf_counter_ns()-r.pop('_decoded_perf_ns'))//1000)
-                    b=json.dumps(r,separators=(',',':'),ensure_ascii=False).encode()
-                    topic=self.a.topic if r['timestamp_source']=='PTP_SOFTWARE_DERIVED_UNVERIFIED' else self.a.unsynced_topic
-                    if self.a.transport=='null' or not topic or self.failure:
-                        self.spool(b); continue
-                    deadline=time.monotonic()+2
-                    while True:
-                        try:
-                            self.kafka.produce(topic,key=SV_ID,value=b,on_delivery=self.ack)
-                            self.c['kafka_enqueued']+=1; break
-                        except BufferError:
-                            self.kafka.poll(.05)
-                            if time.monotonic()>=deadline:
-                                self.c['kafka_buffer_full']+=1; self.spool(b); self.failure='Kafka queue full'; self.stop.set(); break
-                        except Exception as e:
-                            self.c['kafka_enqueue_error']+=1; self.spool(b); self.failure=str(e); self.stop.set(); break
-                    self.kafka.poll(0)
-                self.local.flush()
-            if self.kafka:
-                pending=self.kafka.flush(25)
-                if pending: self.c['kafka_unconfirmed']=pending; self.failure='Kafka ACKs pendientes'
-        except Exception as e:
-            self.failure=str(e); self.stop.set()
-        finally:
-            self.local.close()
-    def submit(self,batch):
-        if not batch: return
-        try: self.q.put(batch,timeout=.2)
-        except queue.Full:
-            self.c['output_queue_dropped']+=len(batch); self.failure='Cola de salida saturada'; self.stop.set()
-    def close(self):
-        while self.t.is_alive():
-            try: self.q.put(None,timeout=.2); break
-            except queue.Full: pass
-        self.t.join()
-        while True:
-            try: pending=self.q.get_nowait()
-            except queue.Empty: break
-            if pending: self.c['unprocessed_records']+=len(pending)
-
-
 def build_record(s,rx,st,a,sequence):
     ref=st['ptp_reference_ready']; corrected=rx+st['offset_median_ns'] if ref else None
     stamp=None; source='UNAVAILABLE_NO_PTP'
@@ -649,12 +582,15 @@ def self_test():
 
 
 def main():
+    load_producer_env()
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--self-test',action='store_true'); p.add_argument('--list',action='store_true')
     p.add_argument('--adapter',default='Ethernet'); p.add_argument('--active',action='store_true',help='Autoriza Pdelay experimental en laboratorio')
     p.add_argument('--vlan',type=int,default=8); p.add_argument('--gm-id',default=GM); p.add_argument('--peer-id',default=PEER)
     p.add_argument('--seconds',type=float,default=60,help='0=indefinido'); p.add_argument('--transport',choices=['kafka','null'],default='null')
-    p.add_argument('--target',default=os.getenv('KAFKA_BOOTSTRAP','')); p.add_argument('--topic',default=os.getenv('default_topic','CWSproyect'))
+    p.add_argument('--target',default=os.getenv('KAFKA_BOOTSTRAP','')); p.add_argument('--topic',default=os.getenv('DEFAULT_TOPIC',os.getenv('default_topic','CWSproyect')))
+    p.add_argument('--batch-size',type=int,default=os.getenv('MU320_BATCH_SIZE','1'),help='Muestras por mensaje Kafka, 1 a 4800')
+    p.add_argument('--observer-topic',default=os.getenv('OBSERVER_TOPIC','iec-observer'))
     p.add_argument('--unsynced-topic',default='',help='Topic separado para muestras sin referencia PTP'); p.add_argument('--pc-fallback',action='store_true',help='Usar reloj PC + smpCnt estimado solo en topic no PTP')
     p.add_argument('--spool',default='mu320_pendientes.jsonl'); p.add_argument('--report',default='mu320_reporte.json'); p.add_argument('--queue-batches',type=int,default=512)
     p.add_argument('--max-peer-us',type=float,default=10000); p.add_argument('--max-offset-spread-ms',type=float,default=2); p.add_argument('--max-age-ms',type=float,default=150); p.add_argument('--association-tolerance-ms',type=float,default=10)
@@ -665,7 +601,9 @@ def main():
         for n in interfaces(): print(n)
         return 0
     if a.seconds<0 or not 0<=a.vlan<=4094 or not re.fullmatch('[0-9a-f]{16}',a.gm_id) or not re.fullmatch('[0-9a-f]{20}',a.peer_id) or a.queue_batches<1 or min(a.max_peer_us,a.max_offset_spread_ms,a.max_age_ms,a.association_tolerance_ms)<=0 or a.max_age_ms+2*a.association_tolerance_ms>=1000: p.error('Argumentos invalidos')
-    if a.transport=='kafka' and not a.target: p.error('--target HOST:9092 o KAFKA_BOOTSTRAP requerido')
+    if not 1<=a.batch_size<=4800: p.error('--batch-size debe estar entre 1 y 4800')
+    if a.transport=='kafka' and not a.target: p.error('--target HOST:PUERTO o KAFKA_BOOTSTRAP requerido')
+    if a.transport=='kafka' and a.observer_topic and a.observer_topic in (a.topic,a.unsynced_topic): p.error('--observer-topic debe estar separado de los topics de muestras')
     if a.unsynced_topic==a.topic: p.error('El topic no PTP debe ser diferente al principal')
     if a.pc_fallback and a.transport=='kafka' and not a.unsynced_topic: p.error('--pc-fallback requiere --unsynced-topic para Kafka')
     nic,iface=resolve_interface(a.adapter); mac=bytes.fromhex(re.sub('[^0-9a-fA-F]','',nic.get('MacAddress') or ''))

@@ -1,32 +1,35 @@
-from datetime import datetime
-from zoneinfo import ZoneInfo
 from influxdb_client import Point
-import pytz
-from common import parse_timestamp, run_consumer
 
-tz = pytz.timezone("America/Bogota")
+if __package__:
+    from .common import phases, run_consumer, sample_timestamp
+else:
+    from common import phases, run_consumer, sample_timestamp
 
-def process_storage(value,latency_ms):
-    timeStamp = parse_timestamp(value["timeStamp"])
-    measure = value["MeasurePoint"]
 
-     # Extraer voltajes y corrientes
-    va, vb, vc = value["voltages"]
-    ia, ib, ic = value["currents"]
-    
-    return (
-        Point("Measurements")
-        .tag("MeasurePoint", measure)
-        # Campos de voltaje
-        .field("V_PhaseA", float(va))
-        .field("V_PhaseB", float(vb))
-        .field("V_PhaseC", float(vc))
-        # Campos de corriente
-        .field("I_PhaseA", float(ia))   
-        .field("I_PhaseB", float(ib))
-        .field("I_PhaseC", float(ic))
-        .field("latency_ms", latency_ms)
-        .time(timeStamp)
-    )
+def process_storage(value, latency_ms):
+    voltages, currents = phases(value)
+    point = (Point("Measurements").tag("MeasurePoint", value["MeasurePoint"])
+             .time(sample_timestamp(value)).field("latency_ms", latency_ms))
+    for prefix, samples in (("V", voltages), ("I", currents)):
+        for phase, sample in zip("ABC", samples):
+            point.field(f"{prefix}_Phase{phase}", sample)
+    for key in ("sampling_hz", "sample_rate_hz", "replay_sample_rate_hz"):
+        if type(value.get(key)) in (int, float):
+            point.field(key, float(value[key]))
+    for key in ("sample_index", "replay_sample_index", "smpCnt"):
+        if type(value.get(key)) is int:
+            point.field(key, value[key])
+    for key in ("timestamp_validated", "ptpLocked"):
+        if type(value.get(key)) is bool:
+            point.field(key, value[key])
+    if isinstance(value.get("timestamp_origin"), str):
+        point.field("timestamp_origin", value["timestamp_origin"])
+    if "smpCnt" not in value and isinstance(value.get("sv_metadata"), dict):
+        counter = value["sv_metadata"].get("smp_cnt")
+        if isinstance(counter, int):
+            point.field("smpCnt", counter)
+    return point
+
+
 if __name__ == "__main__":
     run_consumer("consumer", "storage", process_storage)

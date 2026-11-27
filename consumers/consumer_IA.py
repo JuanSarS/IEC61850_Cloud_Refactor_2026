@@ -4,7 +4,10 @@ from pathlib import Path
 import numpy as np
 from tensorflow.keras.models import load_model
 from influxdb_client import Point
-from common import run_consumer, parse_timestamp
+if __package__:
+    from .common import run_consumer, parse_timestamp
+else:
+    from common import run_consumer, parse_timestamp
 
 # Topic opcional dedicado para IA; si no existe usa default_topic desde common.py.
 IA_TOPIC = os.getenv("IA_TOPIC")

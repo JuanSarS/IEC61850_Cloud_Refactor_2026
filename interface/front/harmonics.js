@@ -1,3 +1,4 @@
+import { bogotaTimestamp } from "./selection.js";
 import { ApiClient } from "./api.js";
 
 const PALETTE = [
@@ -40,7 +41,7 @@ function setStatus(text, isError = false) {
 function fmtEpochUs(epochUs) {
     const us = Number(epochUs);
     if (!Number.isFinite(us) || us <= 0) return "sin timestamp";
-    return new Date(Math.floor(us / 1000)).toISOString();
+    return bogotaTimestamp(us) + " (Colombia)";
 }
 
 function modeLabel() {

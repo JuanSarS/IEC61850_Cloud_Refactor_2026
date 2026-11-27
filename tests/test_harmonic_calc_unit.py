@@ -1,230 +1,162 @@
-import importlib.util
+import json
 import math
-import re
-import sys
-import types
-import unittest
-from pathlib import Path
 
 import numpy as np
+import pytest
+
+from consumers.harmonic_calc import HarmonicProcessor
+from signal_processing.harmonics import HarmonicSettings, analyze_window
+from signal_processing.timestamps import rfc3339, timestamp_ns
+
+START = timestamp_ns("2026-01-01T00:00:00Z")
+END = START + 200_000_000
+ORDERS = {2: .04, 5: .10, 7: .05, 11: .03, 13: .02}
 
 
-ROOT = Path(__file__).resolve().parents[1]
-HARMONIC_CALC_PATH = ROOT / "Cloud" / "python-scripts" / "consumers" / "harmonic_calc.py"
+def waveforms(fs=4800, orders=ORDERS, *, balanced=False, seconds=.2, f0=60):
+    times = np.arange(round(fs * seconds)) / fs
+    phase = np.array([0, -2 * np.pi / 3, 2 * np.pi / 3] * 2)
+    gain = np.array([120, 120, 120, 5, 5, 5] if balanced else [120, 85, 140, 5, 3, 8])
+    theta = 2 * np.pi * f0 * times[:, None] + phase
+    values = np.cos(theta) + sum(scale * np.cos(order * theta) for order, scale in orders.items())
+    return START + np.rint(times * 1e9).astype(np.int64), values * gain, gain
 
 
-class HarmonicCalcTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        # Stub minimal common module so harmonic_calc can be imported in isolation.
-        common_stub = types.ModuleType("common")
-
-        def parse_timestamp(raw_ts: str) -> str:
-            return "2026-01-01T00:00:00.000000000Z"
-
-        def run_consumer(*_args, **_kwargs):
-            return None
-
-        common_stub.parse_timestamp = parse_timestamp
-        common_stub.run_consumer = run_consumer
-        sys.modules["common"] = common_stub
-
-        # Stub minimal influxdb_client.Point used by harmonic_calc.
-        influx_stub = types.ModuleType("influxdb_client")
-
-        class Point:
-            def __init__(self, measurement: str):
-                self.measurement = measurement
-                self.tags = {}
-                self.fields = {}
-                self.ts = None
-
-            def tag(self, key, value):
-                self.tags[str(key)] = str(value)
-                return self
-
-            def field(self, key, value):
-                self.fields[str(key)] = value
-                return self
-
-            def time(self, value):
-                self.ts = value
-                return self
-
-            def to_line_protocol(self):
-                tags = ",".join(f"{k}={v}" for k, v in sorted(self.tags.items()))
-                fields = ",".join(f"{k}={v}" for k, v in sorted(self.fields.items()))
-                head = self.measurement if not tags else f"{self.measurement},{tags}"
-                if self.ts is None:
-                    return f"{head} {fields}"
-                return f"{head} {fields} {self.ts}"
-
-        influx_stub.Point = Point
-        sys.modules["influxdb_client"] = influx_stub
-
-        spec = importlib.util.spec_from_file_location("harmonic_calc_test_module", HARMONIC_CALC_PATH)
-        module = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(module)
-        cls.harmonic_calc = module
-
-    def test_compute_harmonics_detects_known_components(self):
-        proc = self.harmonic_calc.HarmonicProcessor(
-            f0=60.0,
-            fs=4800.0,
-            max_order=10,
-            window_cycles=1.0,
-            overlap=0.0,
-        )
-
-        n = proc.window_samples
-        t = np.arange(n) / proc.fs
-
-        # Fundamental + 3rd + 5th harmonic with known amplitudes.
-        signal = (
-            1.00 * np.sin(2 * np.pi * 60.0 * t)
-            + 0.30 * np.sin(2 * np.pi * 180.0 * t)
-            + 0.10 * np.sin(2 * np.pi * 300.0 * t)
-        )
-
-        amp, _phase = proc._compute_harmonics(signal)
-
-        print("\n[HarmonicProcessor] Componentes esperados vs obtenidos")
-        print(f"  H1 esperado=1.00 obtenido={amp[0]:.4f}")
-        print(f"  H3 esperado=0.30 obtenido={amp[2]:.4f}")
-        print(f"  H5 esperado=0.10 obtenido={amp[4]:.4f}")
-        for i in range(len(amp)):
-            print(f"  H{i+1}: {amp[i]:.4f}")
-
-        self.assertAlmostEqual(amp[0], 1.0, delta=0.12)
-        self.assertAlmostEqual(amp[2], 0.30, delta=0.08)
-        self.assertAlmostEqual(amp[4], 0.10, delta=0.06)
-
-    def test_process_harmonics_emits_points_and_expected_thd(self):
-        # Replace global processor to make test deterministic.
-        self.harmonic_calc.proc = self.harmonic_calc.HarmonicProcessor(
-            f0=60.0,
-            fs=4800.0,
-            max_order=5,
-            window_cycles=1.0,
-            overlap=0.0,
-        )
-
-        n = self.harmonic_calc.proc.window_samples
-        t = np.arange(n) / self.harmonic_calc.proc.fs
-
-        measure = "MP_TEST"
-        last_result = None
-
-        va_window = []
-        vb_window = []
-        vc_window = []
-        for i in range(n):
-            # Balanced three-phase waveform: fundamental + known 3rd harmonic.
-            va = math.sin(2 * math.pi * 60.0 * t[i]) + 0.25 * math.sin(2 * math.pi * 180.0 * t[i])
-            vb = math.sin(2 * math.pi * 60.0 * t[i] - 2 * math.pi / 3) + 0.25 * math.sin(
-                2 * math.pi * 180.0 * t[i] - 2 * math.pi / 3
-            )
-            vc = math.sin(2 * math.pi * 60.0 * t[i] + 2 * math.pi / 3) + 0.25 * math.sin(
-                2 * math.pi * 180.0 * t[i] + 2 * math.pi / 3
-            )
-            va_window.append(va)
-            vb_window.append(vb)
-            vc_window.append(vc)
-            value = {
-                "timeStamp": "2026/01/01 00:00:00.000001",
-                "MeasurePoint": measure,
-                "voltages": [va, vb, vc],
-            }
-            last_result = self.harmonic_calc.process_harmonics(value, latency_ms=1.5)
-
-        self.assertIsNotNone(last_result)
-        expected_points = 3 * self.harmonic_calc.proc.max_order
-        self.assertEqual(len(last_result), expected_points)
-
-        def _thd_for(window):
-            amp_ref, _phase_ref = self.harmonic_calc.proc._compute_harmonics(np.asarray(window, dtype=float))
-            return (np.sqrt(np.sum(amp_ref[1:] ** 2)) / amp_ref[0]) * 100 if amp_ref[0] > 0 else 0.0
-
-        expected_thd_by_phase = {
-            "A": _thd_for(va_window),
-            "B": _thd_for(vb_window),
-            "C": _thd_for(vc_window),
-        }
-
-        obtained_thd_by_phase = {}
-
-        # Validate THD in emitted points matches reference computation.
-        for point in last_result:
-            line = point.to_line_protocol()
-            p = re.search(r",phase=([ABC]),", line)
-            self.assertIsNotNone(p, msg=f"phase tag missing in line protocol: {line}")
-            phase = p.group(1)
-            m = re.search(r"THD_percent=([-+0-9eE.]+)", line)
-            self.assertIsNotNone(m, msg=f"THD field missing in line protocol: {line}")
-            thd = float(m.group(1))
-            obtained_thd_by_phase.setdefault(phase, thd)
-            self.assertAlmostEqual(thd, expected_thd_by_phase[phase], delta=1.0)
-
-        print("\n[process_harmonics] THD esperado vs obtenido por fase")
-        for phase in ["A", "B", "C"]:
-            print(
-                f"  Fase {phase}: esperado={expected_thd_by_phase[phase]:.4f}% "
-                f"obtenido={obtained_thd_by_phase.get(phase, float('nan')):.4f}%"
-            )
-
-    def test_process_harmonics_stream_frame_by_frame_every_sample(self):
-        # Simula flujo continuo a 4.8 kHz con ventana deslizante de 1 muestra de salto.
-        fs = 4800.0
-        proc = self.harmonic_calc.HarmonicProcessor(
-            f0=60.0,
-            fs=fs,
-            max_order=5,
-            window_cycles=1.0,
-            overlap=1.0,
-            window="rect",
-        )
-        self.harmonic_calc.proc = proc
-
-        dt = 1.0 / fs
-        total_samples = proc.window_samples * 2
-        t = np.arange(total_samples) * dt
-
-        emissions = []
-        for i in range(total_samples):
-            # Tres fases balanceadas con componente de 3er armónico.
-            va = math.sin(2 * math.pi * 60.0 * t[i]) + 0.2 * math.sin(2 * math.pi * 180.0 * t[i])
-            vb = math.sin(2 * math.pi * 60.0 * t[i] - 2 * math.pi / 3) + 0.2 * math.sin(
-                2 * math.pi * 180.0 * t[i] - 2 * math.pi / 3
-            )
-            vc = math.sin(2 * math.pi * 60.0 * t[i] + 2 * math.pi / 3) + 0.2 * math.sin(
-                2 * math.pi * 180.0 * t[i] + 2 * math.pi / 3
-            )
-
-            ts = f"2026/01/01 00:00:00.{int(round(i * dt * 1_000_000)):06d}"
-            value = {
-                "timeStamp": ts,
-                "MeasurePoint": "MP_STREAM",
-                "voltages": [va, vb, vc],
-            }
-
-            out = self.harmonic_calc.process_harmonics(value, latency_ms=0.2)
-            if out is not None:
-                emissions.append((i, out))
-
-        # Con salto de 1 muestra, debe emitir desde que llena la ventana en adelante.
-        expected_emissions = total_samples - proc.window_samples + 1
-        self.assertEqual(len(emissions), expected_emissions)
-
-        # La primera emisión ocurre exactamente al completar la primera ventana.
-        first_idx, first_points = emissions[0]
-        self.assertEqual(first_idx, proc.window_samples - 1)
-        self.assertEqual(len(first_points), 3 * proc.max_order)
-
-        # Cada emisión contiene los puntos completos por fase y orden.
-        for idx, points in emissions:
-            self.assertEqual(len(points), 3 * proc.max_order, msg=f"emisión incompleta en muestra {idx}")
+@pytest.mark.parametrize("fs,balanced", [(4800, True), (3600, False), (4510, False), (2450, True)])
+def test_sampling_rms_and_thd_at_multiple_rates(fs, balanced):
+    times, six_channels, gain = waveforms(fs, balanced=balanced)
+    result = analyze_window(times, six_channels, START, END)
+    assert result.quality == "valid"
+    assert result.method == "fft"
+    assert result.received_samples == result.expected_samples == fs // 5
+    assert result.effective_fs_hz == pytest.approx(fs, rel=2e-6)
+    assert result.nominal_f0_hz == 60
+    assert result.observed_f0_hz == pytest.approx(60, abs=.05)
+    assert result.valid_orders == min(25, math.ceil(fs / 120) - 1)
+    expected = gain / math.sqrt(2)
+    np.testing.assert_allclose(result.rms[0], expected, rtol=2e-6)
+    for order, scale in ORDERS.items():
+        np.testing.assert_allclose(result.rms[order - 1], expected * scale, rtol=2e-6)
+        np.testing.assert_allclose(result.percent[order - 1], scale * 100, atol=.001)
+    np.testing.assert_allclose(result.thd_percent, 100 * math.sqrt(sum(a*a for a in ORDERS.values())), atol=.001)
+    assert result.phase_deg[0] == pytest.approx([0, -120, 120, 0, -120, 120], abs=.001)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_pure_sine_and_nyquist_order_excluded():
+    times, values, _ = waveforms(3600, {})
+    result = analyze_window(times, values, START, END, settings=HarmonicSettings(max_order=50))
+    assert result.valid_orders == 29
+    assert result.thd_percent == pytest.approx(np.zeros(6), abs=.00001)
+    assert np.isnan(result.phase_deg[1:]).all()
+
+
+def test_loss_duplicates_disorder_and_counter_wrap():
+    times, values, _ = waveforms()
+    sequence = np.arange(len(times))
+    indices = np.flatnonzero(sequence % 9 != 4)
+    indices[1], indices[2] = indices[2], indices[1]
+    indices = np.insert(indices, 21, indices[21])
+    counters = (sequence + 4700) % 4800
+    result = analyze_window(
+        times[indices], values[indices], START, END,
+        source_rates=[4800] * len(indices), sequences=counters[indices], wrapping_counter=True,
+    )
+    assert result.quality == "degraded" and result.method == "least_squares"
+    assert {"missing_samples", "duplicates", "out_of_order"} <= set(result.reasons)
+    assert result.unique_samples == len(indices) - 1
+    assert result.effective_fs_hz == pytest.approx(4800, rel=2e-6)
+    assert result.coverage == pytest.approx(8/9, abs=.002)
+    assert result.thd_percent[0] == pytest.approx(12.41, abs=.01)
+
+
+def test_3600_observed_samples_are_not_a_3600_sample_rate():
+    times, values, _ = waveforms()
+    seq = np.arange(len(times))
+    keep = seq % 4 != 2
+    result = analyze_window(times[keep], values[keep], START, END, sequences=seq[keep])
+    assert result.quality == "invalid"
+    assert result.effective_fs_hz == pytest.approx(4800, rel=2e-6)
+    assert result.expected_samples == 960 and result.unique_samples == 720
+    assert result.coverage == .75 and result.rms is None
+
+
+@pytest.mark.parametrize("condition", ["truncated", "long_gap", "conflicting_duplicate", "bad_rate"])
+def test_invalid_windows(condition):
+    times, values, _ = waveforms()
+    rates = None
+    if condition == "truncated":
+        times, values = times[:200], values[:200]
+    elif condition == "long_gap":
+        keep = np.r_[0:450, 480:960]
+        times, values = times[keep], values[keep]
+    elif condition == "conflicting_duplicate":
+        times = np.r_[times, times[0]]
+        values = np.concatenate([values, values[:1] * .8])
+    else:
+        rates = [3600] * len(times)
+    result = analyze_window(times, values, START, END, source_rates=rates)
+    assert result.quality == "invalid"
+    assert result.rms is None and result.valid_orders == 0
+
+
+def test_explicit_unverified_clock_and_nonuniform_fitting():
+    times, _, gains = waveforms()
+    jitter = np.rint(np.sin(np.arange(len(times)) / 13) * 15_000).astype(np.int64)
+    times += jitter
+    theta = 2 * np.pi * 60 * (times - START) / 1e9
+    values = gains * (np.cos(theta) + .2 * np.cos(7 * theta))[:, None]
+    result = analyze_window(times, values, START, END, source_rates=[4800.] * len(times),
+                            trusted_times=[False] * len(times))
+    assert result.quality == "degraded" and result.method == "least_squares"
+    assert "unverified_sample_clock" in result.reasons
+    np.testing.assert_allclose(result.thd_percent, 20, atol=.001)
+
+
+def test_non_nominal_fundamental_reported_without_retuning_orders():
+    times, values, _ = waveforms(4800, {}, f0=59)
+    result = analyze_window(times, values, START, END)
+    assert result.nominal_f0_hz == 60
+    assert result.observed_f0_hz == pytest.approx(59, abs=.05)
+
+
+def test_stream_emits_compact_channel_windows_with_overlap():
+    times, values, _ = waveforms(seconds=.323)
+    proc = HarmonicProcessor(HarmonicSettings(window_cycles=6, overlap=.5))
+    points = []
+    for i, (stamp, row) in enumerate(zip(times, values)):
+        points.extend(proc({"timeStamp": rfc3339(stamp), "MeasurePoint": "MP",
+                            "voltages": row[:3], "currents": row[3:], "sample_index": i}, 2.0, i // 100))
+
+    first = [p for p in points if p._time == START + 100_000_000]
+    assert len(first) == 6
+    assert len(points) == 5 * 6
+    assert {p._time for p in points} == {START + ns for ns in range(100_000_000, 301_000_000, 50_000_000)}
+    assert {p._name for p in points} == {"HarmonicSpectra"}
+    for point in first:
+        assert "order=" not in point.to_line_protocol()
+        record = json.loads(point._fields["spectrum"])
+        assert record["quality"] == "valid"
+        assert len(record["orders"]) == 25
+        assert record["thd_percent"] == pytest.approx(12.41, abs=.01)
+        assert point._fields["window_start_ns"] == START
+    assert 0 < proc.next_offset(17) < 17
+
+
+def test_single_signal_harmonics_one_cycle():
+    times, wave, _ = waveforms(4800, {3: .25}, seconds=.025, balanced=True)
+    settings = HarmonicSettings(window_cycles=1, max_order=5)
+    aligned_start = (START // settings.hop_ns + 1) * settings.hop_ns
+    times += aligned_start - START
+    proc = HarmonicProcessor(settings)
+    points = []
+    for stamp, row in zip(times, wave):
+        points.extend(proc({"timeStamp": rfc3339(stamp), "MeasurePoint": "V_ONLY", "voltages": row[:3]}, 1.5))
+    assert len(points) == 3
+    assert [json.loads(p._fields["spectrum"])["thd_percent"] for p in points] == pytest.approx([25] * 3)
+
+
+def test_ambiguous_uniform_fixed_decimation_is_marked():
+    times, wave, _ = waveforms()
+    result = analyze_window(times[::2], wave[::2], START, END)
+    assert result.quality == "degraded"
+    assert "ambiguous_uniform_rate" in result.reasons

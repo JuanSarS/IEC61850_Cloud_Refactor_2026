@@ -19,25 +19,96 @@ Parameters:
   LatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
-  StandardInstanceType:
-    Type: String
-    Default: t3.small
-    AllowedValues:
-      - t3.small
-      - c7i-flex.large
-      - m7i-flex.large
   KafkaInstanceType:
     Type: String
     Default: m7i-flex.large
-    AllowedValues:
-      - m7i-flex.large
-      - c7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  KafkaDiskGiB:
+    Type: Number
+    Default: 80
+    MinValue: 8
+    MaxValue: 16384
+  InfluxInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  InfluxDiskGiB:
+    Type: Number
+    Default: 100
+    MinValue: 8
+    MaxValue: 16384
+  LokiInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  LokiDiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 16384
+  StorageInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  StorageDiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 16384
+  ClarkeInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  ClarkeDiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 16384
+  HarmonicsInstanceType:
+    Type: String
+    Default: c7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  HarmonicsDiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 16384
   AiInstanceType:
     Type: String
     Default: t3.small
-    AllowedValues:
-      - t3.small
-      - m7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  AiDiskGiB:
+    Type: Number
+    Default: 30
+    MinValue: 8
+    MaxValue: 16384
+  InterfaceInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedPattern: '^[acdhimrtz][0-9][a-z0-9-]*\.[a-z0-9]+$'
+    ConstraintDescription: Must be an EC2 Standard On-Demand instance type.
+  InterfaceDiskGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 16384
+  KafkaRetentionHours:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 168
+  KafkaRetentionGiB:
+    Type: Number
+    Default: 24
+    MinValue: 1
+    MaxValue: 16383
   EnableAI:
     Type: String
     Default: 'false'
@@ -312,6 +383,11 @@ Resources:
         Ref: ViewerCidr
   KafkaNode:
     Type: AWS::EC2::Instance
+    DependsOn: [LokiFromKafkaObserver]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
@@ -324,7 +400,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 30
+          VolumeSize: !Ref KafkaDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -343,27 +419,57 @@ Resources:
         Value: kafka
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
-            LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
-            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh kafka\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ kafka down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] kafka failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'KafkaNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send kafka readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=127.0.0.1
+            INFLUX_HOST=127.0.0.1
+            LOKI_HOST=${LokiNode.PrivateIp}
+            KAFKA_RETENTION_HOURS=${KafkaRetentionHours}
+            KAFKA_RETENTION_GIB=${KafkaRetentionGiB}
+            KAFKA_DISK_GIB=${KafkaDiskGiB}
+            ENV
+            bash deploy/bootstrap-node.sh kafka
+
   InfluxNode:
     Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: InfluxInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -371,7 +477,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 30
+          VolumeSize: !Ref InfluxDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -390,27 +496,54 @@ Resources:
         Value: influx
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
-            LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
-            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh influx\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ influx down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] influx failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'InfluxNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send influx readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=127.0.0.1
+            INFLUX_HOST=127.0.0.1
+            LOKI_HOST=127.0.0.1
+            ENV
+            bash deploy/bootstrap-node.sh influx
+
   LokiNode:
     Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: LokiInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -418,7 +551,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 20
+          VolumeSize: !Ref LokiDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -437,27 +570,55 @@ Resources:
         Value: loki
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
-            LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
-            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh loki\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ loki down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] loki failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'LokiNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send loki readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=127.0.0.1
+            INFLUX_HOST=127.0.0.1
+            LOKI_HOST=127.0.0.1
+            ENV
+            bash deploy/bootstrap-node.sh loki
+
   StorageNode:
     Type: AWS::EC2::Instance
+    DependsOn: [KafkaInternal0, InfluxInternal0, LokiInternal0]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: StorageInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -465,7 +626,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 20
+          VolumeSize: !Ref StorageDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -484,27 +645,55 @@ Resources:
         Value: storage
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
-            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
-            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh storage\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ storage down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] storage failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'StorageNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send storage readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=${KafkaNode.PrivateIp}
+            INFLUX_HOST=${InfluxNode.PrivateIp}
+            LOKI_HOST=${LokiNode.PrivateIp}
+            ENV
+            bash deploy/bootstrap-node.sh storage
+
   ClarkeNode:
     Type: AWS::EC2::Instance
+    DependsOn: [KafkaInternal1, InfluxInternal1, LokiInternal1]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: ClarkeInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -512,7 +701,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 20
+          VolumeSize: !Ref ClarkeDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -531,27 +720,55 @@ Resources:
         Value: clarke
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
-            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
-            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh clarke\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ clarke down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] clarke failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'ClarkeNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send clarke readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=${KafkaNode.PrivateIp}
+            INFLUX_HOST=${InfluxNode.PrivateIp}
+            LOKI_HOST=${LokiNode.PrivateIp}
+            ENV
+            bash deploy/bootstrap-node.sh clarke
+
   HarmonicsNode:
     Type: AWS::EC2::Instance
+    DependsOn: [KafkaInternal2, InfluxInternal2, LokiInternal2]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: HarmonicsInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -559,7 +776,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 20
+          VolumeSize: !Ref HarmonicsDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -578,23 +795,51 @@ Resources:
         Value: harmonics
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
-            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
-            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh harmonics\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml\
-            \ --profile harmonics down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] harmonics failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'HarmonicsNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send harmonics readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=${KafkaNode.PrivateIp}
+            INFLUX_HOST=${InfluxNode.PrivateIp}
+            LOKI_HOST=${LokiNode.PrivateIp}
+            ENV
+            bash deploy/bootstrap-node.sh harmonics
+
   AINode:
     Condition: CreateAI
     Type: AWS::EC2::Instance
+    DependsOn: [KafkaInternal3, InfluxInternal3, LokiInternal3]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
@@ -607,7 +852,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 30
+          VolumeSize: !Ref AiDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -626,27 +871,55 @@ Resources:
         Value: ai
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
-            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
-            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh ai\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
-            \ ai down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\nUNIT\n\
-            systemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] ai failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'AINode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send ai readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=${KafkaNode.PrivateIp}
+            INFLUX_HOST=${InfluxNode.PrivateIp}
+            LOKI_HOST=${LokiNode.PrivateIp}
+            ENV
+            bash deploy/bootstrap-node.sh ai
+
   InterfaceNode:
     Type: AWS::EC2::Instance
+    DependsOn: [InfluxInterface]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
     Properties:
       ImageId:
         Ref: LatestAmiId
       InstanceType:
-        Ref: StandardInstanceType
+        Ref: InterfaceInstanceType
       IamInstanceProfile:
         Ref: NodeProfile
       MetadataOptions:
@@ -654,7 +927,7 @@ Resources:
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
         Ebs:
-          VolumeSize: 20
+          VolumeSize: !Ref InterfaceDiskGiB
           VolumeType: gp3
           Encrypted: true
           DeleteOnTermination: true
@@ -673,20 +946,43 @@ Resources:
         Value: interface
       UserData:
         Fn::Base64:
-          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
-            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
-            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
-            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
-            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
-            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
-            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
-            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
-            \ \"%s\\n\" \"LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n\
-            [Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
-            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
-            ExecStart=/bin/bash deploy/start-node.sh interface\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml\
-            \ --profile interface down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
-            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+          !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            finish() {
+              rc=$?
+              if (( rc != 0 )); then
+                echo "[BOOTSTRAP] interface failed (exit $rc)" >&2
+                systemctl status iec61850-node.service --no-pager --lines=0 || true
+              fi
+              if ! /opt/aws/bin/cfn-signal --exit-code "$rc" --stack '${AWS::StackName}' --resource 'InterfaceNode' --region '${AWS::Region}'; then
+                echo "[BOOTSTRAP] could not send interface readiness signal" >&2
+                exit 1
+              fi
+              exit "$rc"
+            }
+            trap finish EXIT
+            timeout 6m dnf install -y docker unzip openssl awscli-2 aws-cfn-bootstrap
+            systemctl enable --now docker
+            if ! docker compose version >/dev/null 2>&1; then
+              install -d /usr/local/lib/docker/cli-plugins
+              curl -fsSL --retry 4 --connect-timeout 10 --max-time 35 --retry-max-time 105 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+              chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+            fi
+            mkdir -p /opt/iec61850
+            archive=$(mktemp /tmp/iec-project.XXXXXX)
+            chmod 600 "$archive"
+            timeout 3m aws s3 cp 's3://${ArtifactBucket}/${ArtifactKey}' "$archive" --only-show-errors
+            unzip -oq "$archive" -d /opt/iec61850
+            rm -f "$archive"
+            cd /opt/iec61850/IEC61850_Cloud_Refactor_2026
+            cat > deploy/runtime.env <<'ENV'
+            KAFKA_HOST=127.0.0.1
+            INFLUX_HOST=${InfluxNode.PrivateIp}
+            LOKI_HOST=127.0.0.1
+            ENV
+            bash deploy/bootstrap-node.sh interface
+
 Outputs:
   KafkaInstanceId:
     Value:

@@ -11,6 +11,8 @@ from typing import Dict, List, Tuple
 from datetime import datetime, timezone, timedelta
 import tempfile
 import re
+from dataclasses import dataclass
+from fractions import Fraction
 
 import logging
 from pathlib import Path
@@ -45,10 +47,11 @@ def _sanitize_cfg_timestamps(cfg_path: str, logger) -> str:
     else:
         logger.warning("Replaced two timestamp lines with safe defaults (01/01/2000).")
 
-    tmp = tempfile.NamedTemporaryFile(prefix="comtrade_sanitized_", suffix=".cfg", delete=False)
-    tmp_path = tmp.name
-    with open(tmp_path, 'w', encoding='utf-8') as w:
-        w.writelines(new_lines)
+    with tempfile.NamedTemporaryFile(
+        mode='w', encoding='utf-8', prefix='comtrade_sanitized_', suffix='.cfg', delete=False,
+    ) as tmp:
+        tmp.writelines(new_lines)
+        tmp_path = tmp.name
     logger.warning(f"Sanitized COMTRADE cfg written to: {tmp_path}")
     return tmp_path
 
@@ -76,6 +79,8 @@ def _load_comtrade(cfg_path: str, dat_path: str, logger):
                 "COMTRADE load failed even after timestamp sanitization. "
                 "Please verify the CFG complies with IEEE C37.111 and try again."
             ) from e2
+        finally:
+            Path(sanitized).unlink()
 
 
 def _map_channels(rec) -> Tuple[List[int], List[int]]:
@@ -84,6 +89,8 @@ def _map_channels(rec) -> Tuple[List[int], List[int]]:
     """
     ids = list(getattr(rec, 'analog_channel_ids', []))
     units = list(getattr(rec, 'analog_units', []))
+    if not units:
+        units = [channel.uu for channel in getattr(getattr(rec, 'cfg', None), 'analog_channels', [])]
     n = getattr(rec, 'analog_count', len(ids))
 
     v_idx: List[int] = []
@@ -205,84 +212,110 @@ def select_comtrade(base_dir: str, filename: str | None = None, *, input_fn=inpu
         print('Invalid number.')
 
 
-def _sample_messages(record, cfg_name: str, send_rate_hz: float, selected_currents=None, *, start_local=None, sample_offset=0):
-    """Replay COMTRADE analog channels already scaled by `comtrade` library.
+@dataclass(frozen=True)
+class ReplayRecord:
+    channels: object
+    original_rate_hz: float
+    replay_rate_hz: float
+    original_count: int
+    original_start_s: float
 
-    Replay timestamps are generated at the configured send rate. Original COMTRADE
-    time offsets are retained separately; no implicit resampling/interpolation occurs.
-    """
-    analog = record.analog
-    if len(analog) < 1:
-        raise RuntimeError('COMTRADE recording has no analog channels')
-    n_samples = len(analog[0])
-    v_idx, i_idx = _map_channels(record)
+
+def _prepare_replay(record, send_rate_hz: float, selected_currents=None) -> ReplayRecord:
+    import numpy as np
+    from scipy.signal import resample_poly
+
+    if not 1 <= send_rate_hz <= 100_000:
+        raise ValueError('invalid COMTRADE replay rate')
+    rates = getattr(getattr(record, 'cfg', None), 'sample_rates', None)
+    if rates is None:
+        rates = getattr(record, 'sampling_rates', None)
+    if rates is None or len(rates) != 1 or not rates[0][0] > 0:
+        raise ValueError('COMTRADE replay requires one positive sampling rate declared in the CFG')
+    original_rate = float(rates[0][0])
+
+    voltage, current = _map_channels(record)
     if selected_currents is not None:
-        i_idx = selected_currents
-    if len(v_idx) < 3 or len(i_idx) < 3:
-        raise RuntimeError('Cannot select 3 voltage and 3 current channels from COMTRADE')
+        current = selected_currents
+    if len(voltage) != 3 or len(current) != 3:
+        raise ValueError('COMTRADE requires three voltage and three current channels')
+    channels = np.array([record.analog[i] for i in (*voltage, *current)], dtype=float).T
+    count = len(channels)
+    if count < 2 or count != int(rates[0][1]) or not np.isfinite(channels).all():
+        raise ValueError('COMTRADE sample count or analog data is invalid')
+    times = np.asarray(record.time, dtype=float)
+    if len(times) != count or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+        raise ValueError('COMTRADE timestamps must be finite and strictly increasing')
+    if np.max(np.abs(times - times[0] - np.arange(count) / original_rate)) > 0.25 / original_rate:
+        raise ValueError('COMTRADE timestamps contradict the declared uniform sampling rate')
+
+    ratio = (Fraction(str(send_rate_hz)) / Fraction(str(original_rate))).limit_denominator(1000)
+    effective_rate = original_rate * ratio.numerator / ratio.denominator
+    if abs(effective_rate - send_rate_hz) / send_rate_hz > 1e-6:
+        raise ValueError('COMTRADE rate ratio cannot be represented accurately for replay')
+    if ratio != 1:
+        channels = resample_poly(channels, ratio.numerator, ratio.denominator, axis=0, padtype='line')
+    return ReplayRecord(channels, original_rate, effective_rate, count, float(times[0]))
+
+
+def _sample_messages(replay: ReplayRecord, cfg_name: str, *, start_local=None, sample_offset=0):
+    """Render one cycle from the prepared array on the continuous replay clock."""
     if start_local is None:
         start_local = datetime.now(ZoneInfo('America/Bogota'))
-    times = getattr(record, 'time', None)
-    original_rates = getattr(record, 'sampling_rates', None)
-    original_hz = float(original_rates[0][0]) if original_rates else None
-    for idx in range(n_samples):
-        sample_dt = start_local + timedelta(seconds=(sample_offset + idx)/send_rate_hz)
-        original_offset = float(times[idx]) if times is not None and len(times) == n_samples else None
+    rate = replay.replay_rate_hz
+    measure = f'COMTRADE_{Path(cfg_name).stem}'
+    for idx, row in enumerate(replay.channels):
+        sample_dt = start_local + timedelta(seconds=(sample_offset + idx) / rate)
         yield {
             'timeStamp': sample_dt.strftime('%Y/%m/%d %H:%M:%S.%f'),
-            'producerSentTime': datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M:%S.%f'),
             'message_id': str(uuid.uuid4()),
-            'MeasurePoint': f'COMTRADE_{Path(cfg_name).stem}',
-            'voltages': [float(analog[n][idx]) for n in v_idx[:3]],
-            'currents': [float(analog[n][idx]) for n in i_idx[:3]],
+            'MeasurePoint': measure,
+            'voltages': row[:3].tolist(),
+            'currents': row[3:].tolist(),
             'source_type': 'comtrade_replay', 'is_test': True,
             'comtrade_file': cfg_name, 'sample_index': idx,
-            'replay_sample_rate_hz': send_rate_hz,
-            'comtrade_original_rate_hz': original_hz,
-            'comtrade_original_offset_s': original_offset,
+            'replay_sample_rate_hz': rate,
+            'comtrade_original_rate_hz': replay.original_rate_hz,
+            'comtrade_original_offset_s': replay.original_start_s + idx / rate,
             'timestamp_origin': 'replay_synthetic_clock_not_gnss_ptp',
         }
 
 
 def run_comtrade_replay(output, folder, filename=None, send_rate_hz=4800.0, *, loop=False):
     if output is None:
-        raise SystemExit('--comtrade requires Kafka. Run deploy/status.ps1 to generate config/producer.env')
-    if not (1 <= send_rate_hz <= 100000):
-        raise ValueError('invalid COMTRADE replay rate')
+        raise SystemExit('--comtrade requires Kafka. Run scripts/status.ps1 to generate config/producer.env')
     logger = logging.getLogger('comtrade_source')
     logger.setLevel(logging.INFO)
     if not logger.handlers:
         logger.addHandler(logging.StreamHandler())
     cfg, dat = select_comtrade(folder, filename)
     rec = _load_comtrade(str(cfg), str(dat), logger)
-    v_idx, i_idx = _map_channels(rec)
+    _, i_idx = _map_channels(rec)
     if not filename:  # Only ask for channel grouping when interactive
         candidate, group = _pick_current_group(rec, logger)
         if candidate and len(candidate) == 3:
             i_idx = candidate
             print(f'[COMTRADE] Currents: {group} -> {i_idx}')
-    if len(i_idx) != 3 or len(v_idx) != 3:
-        raise RuntimeError('COMTRADE requires three-phase V/I channel mapping; inspect channel names and units')
+    replay = _prepare_replay(rec, send_rate_hz, i_idx)
+    del rec
+    rate = replay.replay_rate_hz
     start_local = datetime.now(ZoneInfo('America/Bogota'))
     start = time.perf_counter()
     n = 0
     cycle = 0
 
-    if not rec.analog or len(rec.analog[0]) == 0:
-        raise RuntimeError('Empty COMTRADE recording')
-
     print(f'[COMTRADE LOCAL] {cfg.name}')
-    print(f'Sample rate: {send_rate_hz} samples/s')
+    print(f'Original rate: {replay.original_rate_hz:g} Hz; replay rate: {rate:g} Hz')
     print(f'Batch size: {output.batch_size}')
     print(f'Continuous replay: {loop}')
 
     try:
         while True:
             for item in _sample_messages(
-                rec, cfg.name, send_rate_hz, i_idx,
+                replay, cfg.name,
                 start_local=start_local, sample_offset=n
             ):
-                due = start + n / send_rate_hz
+                due = start + n / rate
                 delay = due - time.perf_counter()
 
                 if delay > 0.002:
@@ -291,6 +324,7 @@ def run_comtrade_replay(output, folder, filename=None, send_rate_hz=4800.0, *, l
                 item['replay_cycle'] = cycle
                 item['replay_sample_index'] = n
 
+                item['producerSentTime'] = datetime.now(timezone.utc).strftime('%Y/%m/%d %H:%M:%S.%f')
                 output.send(item)
                 n += 1
 
@@ -306,4 +340,5 @@ def run_comtrade_replay(output, folder, filename=None, send_rate_hz=4800.0, *, l
 
     elapsed = max(time.perf_counter()-start, 1e-9)
     print(f'[COMTRADE LOCAL] offered {n} samples in {elapsed:.3f}s ({n/elapsed:.1f} samples/s)')
-    return {'samples_offered': n, 'elapsed_s': elapsed, 'replay_rate_hz': send_rate_hz}
+    return {'samples_offered': n, 'elapsed_s': elapsed, 'replay_rate_hz': rate,
+            'original_rate_hz': replay.original_rate_hz}

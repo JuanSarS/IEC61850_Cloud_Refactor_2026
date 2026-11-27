@@ -1,64 +1,31 @@
-from datetime import datetime , timezone
-from zoneinfo import ZoneInfo
-import os
-import json
-import numpy as np
+from math import sqrt
+
 from influxdb_client import Point
-from quixstreams import Application
-from common import parse_timestamp, run_consumer
-import pytz
-import dotenv
-tz = pytz.timezone("America/Bogota")
 
-# ===========================
-# Nuevo topic salida Clarke
-# ===========================
+if __package__:
+    from .common import phases, run_consumer, sample_timestamp
+else:
+    from common import phases, run_consumer, sample_timestamp
 
-# ==========================================
-# Clarke transform
-# ==========================================
+SQRT_3_OVER_3 = sqrt(3) / 3
+
+
 def clarke(sA, sB, sC):
     sA, sB, sC = float(sA), float(sB), float(sC)
-    phases = np.array([sA, sB, sC])
-    b = np.array([
-        [1, -0.5, -0.5],
-        [0,  np.sqrt(3)/2, -np.sqrt(3)/2],
-        [0.5, 0.5, 0.5]
-    ])
-    vectorab = (2/3) * np.dot(b, phases)
-    return vectorab[0], vectorab[1], vectorab[2]
-
-# ================================================================
-# Modificamos process_metrics para que también envíe a KAFKA
-# ================================================================
+    return (
+        (2 / 3) * (sA - 0.5 * sB - 0.5 * sC),
+        SQRT_3_OVER_3 * (sB - sC),
+        (sA + sB + sC) / 3,
+    )
 
 
 def process_metrics(value, latency_ms):
-
-    timeStamp = parse_timestamp(value["timeStamp"])
-    measure = value["MeasurePoint"]
-
-    va, vb, vc = value["voltages"]
-    ia, ib, ic = value["currents"]
-
-    alpha_v, beta_v, zero_v = clarke(va, vb, vc)
-    alpha_i, beta_i, zero_i = clarke(ia, ib, ic)
-   
-    # ========================================
-    # 3) Guardar en Influx (como antes)
-    # ========================================
-    return (
-        Point("ClarkeMeasurements")
-        .tag("MeasurePoint", measure)
-        .field("alpha_v", float(alpha_v))
-        .field("beta_v", float(beta_v))
-        .field("zero_v", float(zero_v))
-        .field("alpha_i", float(alpha_i))
-        .field("beta_i", float(beta_i))
-        .field("zero_i", float(zero_i))
-        .field("latency_ms", float(latency_ms))
-        .time(timeStamp)
-    )
+    voltages, currents = phases(value)
+    point = (Point("ClarkeMeasurements").tag("MeasurePoint", value["MeasurePoint"])
+             .time(sample_timestamp(value)).field("latency_ms", latency_ms))
+    for axis, voltage, current in zip(("alpha", "beta", "zero"), clarke(*voltages), clarke(*currents)):
+        point.field(f"{axis}_v", voltage).field(f"{axis}_i", current)
+    return point
 
 
 if __name__ == "__main__":

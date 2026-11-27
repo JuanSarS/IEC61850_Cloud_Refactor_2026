@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param([switch]$Yes)
 $ErrorActionPreference='Stop'
-$state=Join-Path $PSScriptRoot '.state.json'
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
 if(-not(Test-Path $state)){
   throw 'No existe deploy/.state.json. No se puede identificar con seguridad que recursos borrar.'
 }

@@ -2,3 +2,4 @@ scapy>=2.5,<3
 confluent-kafka>=2.4,<3
 tzdata>=2025.2,<2027; platform_system == "Windows"
 comtrade>=0.1.0,<1
+scipy>=1.13,<2

@@ -3,11 +3,12 @@ FROM python:3.11-slim
 WORKDIR /app
 
 # Copiar requirements
-COPY requirements.txt .
+COPY consumers/requirements.txt .
 
 # Instalar SOLO lo necesario para el cálculo de armónicos
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copiar código
-COPY common.py .
-COPY harmonic_calc.py .
+COPY consumers/common.py .
+COPY consumers/harmonic_calc.py .
+COPY signal_processing ./signal_processing

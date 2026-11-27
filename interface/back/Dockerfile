@@ -2,10 +2,11 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY requirements.txt ./
+COPY interface/back/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY interface/back/ .
+COPY signal_processing/ ./signal_processing/
 
 ENV PYTHONUNBUFFERED=1
 

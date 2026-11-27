@@ -1,1 +1,11 @@
-La carpeta config/ es compartida por las máquinas cloud en el artefacto privado. `influx.env`, `consumers.env` e `interface.env` se generan por `deploy/deploy.ps1` con secretos nuevos; no deben compartirse. `producer.env` se genera localmente por `deploy/status.ps1` y contiene solo host/puerto externos dinámicos, topic y URL de la interfaz. Nunca se copia a EC2, como tampoco los archivos `producer/` ni `sv_consumer_generic.py`. No modifiques los consumidores para codificar direcciones IP.
+Los archivos `.env` reales son privados y Git los ignora. Usa los archivos
+`.env.example` como referencias. Si los tres archivos de servicios están
+ausentes, `scripts/deploy.ps1` los inicia con credenciales nuevas compartidas
+entre InfluxDB, consumidores e interfaz. Los archivos existentes se conservan.
+En una configuración parcial, los archivos faltantes reutilizan el token,
+la organización y el bucket de los archivos existentes.
+
+`scripts/status.ps1` descubre las direcciones vigentes, actualiza
+`config/nodes.env` y guarda el destino del productor en `config/producer.env`.
+El paquete privado de EC2 incluye únicamente `influx.env`, `consumers.env`
+e `interface.env` de esta carpeta.

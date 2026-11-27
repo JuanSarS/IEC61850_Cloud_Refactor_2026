@@ -22,11 +22,11 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
       KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
-      KAFKA_CREATE_TOPICS: "${DEFAULT_TOPIC:-CWSproyect}:1:1"
+      KAFKA_CREATE_TOPICS: "${DEFAULT_TOPIC:-CWSproyect}:1:1,${OBSERVER_TOPIC:-iec-observer}:1:1"
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_NUM_PARTITIONS: "1"
-      KAFKA_LOG_RETENTION_HOURS: "2"
-      KAFKA_LOG_RETENTION_BYTES: "8589934592"
+      KAFKA_LOG_RETENTION_HOURS: "${KAFKA_RETENTION_HOURS:-2}"
+      KAFKA_LOG_RETENTION_BYTES: "${KAFKA_RETENTION_BYTES:-25769803776}"
       KAFKA_LOG_SEGMENT_BYTES: "268435456"
       KAFKA_MESSAGE_MAX_BYTES: "16000000"
       KAFKA_REPLICA_FETCH_MAX_BYTES: "16000000"
@@ -56,12 +56,14 @@ services:
       - ../loki/.htpasswd:/etc/nginx/.htpasswd:ro
     restart: unless-stopped
   consumer-storage:
+    stop_grace_period: 2m
     profiles: [storage]
-    build: {context: ../consumers, dockerfile: Dockerfile}
+    build: {context: .., dockerfile: consumers/Dockerfile}
     command: python -u consumer_storage.py
     env_file: [../config/consumers.env]
     environment: &consumer_common
       KAFKA_BOOTSTRAP: "${KAFKA_HOST:?missing}:9092"
+      default_topic: "${DEFAULT_TOPIC:-CWSproyect}"
       KAFKA_SECURITY_PROTOCOL: PLAINTEXT
       KAFKA_USER: ""
       KAFKA_PASSWORD: ""
@@ -69,27 +71,31 @@ services:
       loki_address: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
       IEC_LIGHT_LOGS: "1"
       IEC_METRICS_FILE: "/iec-metrics/current.json"
+      IEC_READY_FILE: "/iec-metrics/ready.json"
     volumes: [../monitor/state:/iec-metrics]
     restart: unless-stopped
   consumer-clarke:
+    stop_grace_period: 2m
     profiles: [clarke]
-    build: {context: ../consumers, dockerfile: Dockerfile}
+    build: {context: .., dockerfile: consumers/Dockerfile}
     command: python -u consumer_metrics.py
     env_file: [../config/consumers.env]
     environment: *consumer_common
     volumes: [../monitor/state:/iec-metrics]
     restart: unless-stopped
   consumer-harmonics:
+    stop_grace_period: 2m
     profiles: [harmonics]
-    build: {context: ../consumers, dockerfile: Dockerfile.harmonics}
+    build: {context: .., dockerfile: consumers/Dockerfile.harmonics}
     command: python -u harmonic_calc.py
     env_file: [../config/consumers.env]
     environment: *consumer_common
     volumes: [../monitor/state:/iec-metrics]
     restart: unless-stopped
   consumer-ai:
+    stop_grace_period: 2m
     profiles: [ai]
-    build: {context: ../consumers, dockerfile: Dockerfile.AI}
+    build: {context: .., dockerfile: consumers/Dockerfile.AI}
     command: python -u consumer_IA.py
     env_file: [../config/consumers.env]
     environment:
@@ -162,10 +168,18 @@ services:
     restart: unless-stopped
   interface-back:
     profiles: [interface]
-    build: {context: ../interface/back, dockerfile: Dockerfile}
+    build: {context: .., dockerfile: interface/back/Dockerfile}
     env_file: [../config/interface.env]
     environment:
       INFLUX_URL: "http://${INFLUX_HOST:?missing}:8086"
+      HARM_FS: "${HARM_FS:-4800}"
+      HARM_DSP_MAX_ORDER: "${HARM_DSP_MAX_ORDER:-25}"
+      HARM_DSP_WINDOW_CYCLES: "${HARM_DSP_WINDOW_CYCLES:-12}"
+      HARM_DSP_OVERLAP: "${HARM_DSP_OVERLAP:-0}"
+      HARM_MIN_COVERAGE: "${HARM_MIN_COVERAGE:-0.80}"
+      HARM_MAX_GAP_INTERVALS: "${HARM_MAX_GAP_INTERVALS:-5}"
+      HARM_WINDOW: "${HARM_WINDOW:-rect}"
+      HARM_AUTO_FS: "${HARM_AUTO_FS:-1}"
       ALLOWED_ORIGINS: "http://${PUBLIC_IP:?missing}:8080"
     restart: unless-stopped
   interface-front:

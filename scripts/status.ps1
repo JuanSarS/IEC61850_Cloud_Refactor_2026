@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([string]$Profile='opendss-deployer',[string]$Region='us-east-2',[string]$Stack='iec61850-lab-2026')
 $ErrorActionPreference='Stop'
-$state=Join-Path $PSScriptRoot '.state.json'
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
 if(Test-Path $state){
   $saved=Get-Content $state -Raw | ConvertFrom-Json
   if(-not $PSBoundParameters.ContainsKey('Profile')){$Profile=$saved.Profile}
@@ -67,14 +68,18 @@ $kafka=($table|Where-Object Role -eq 'Kafka').PublicIPv4
 $ui=($table|Where-Object Role -eq 'Interface').PublicIPv4
 if($kafka -and $kafka -ne 'None'){
   $envPath=Join-Path (Join-Path $PSScriptRoot '..') 'config/producer.env'
-  $content=@"
-# Generated dynamically from AWS. NO static IP; run status.ps1 after EC2 IP changes.
-KAFKA_BOOTSTRAP=${kafka}:9093
-DEFAULT_TOPIC=CWSproyect
-OBSERVER_TOPIC=iec-observer
-UI_PUBLIC_URL=http://${ui}:8080
-"@
-  ($content.Trim()+"`n")|Set-Content -Encoding ascii $envPath
+  $updates = [ordered]@{KAFKA_BOOTSTRAP="${kafka}:9093"}
+  if ($ui -and $ui -ne 'None') { $updates.UI_PUBLIC_URL = "http://${ui}:8080" }
+  if (Test-Path -LiteralPath $envPath) {
+    $lines = @(Get-Content -LiteralPath $envPath -Encoding UTF8)
+  } else {
+    $lines = @('DEFAULT_TOPIC=CWSproyect', 'OBSERVER_TOPIC=iec-observer')
+  }
+  foreach ($key in $updates.Keys) {
+    $pattern = '^\s*' + [regex]::Escape($key) + '\s*='
+    $lines = @($lines | Where-Object { $_ -notmatch $pattern }) + "$key=$($updates[$key])"
+  }
+  [IO.File]::WriteAllLines($envPath, [string[]]$lines)
   Write-Host "[PRODUCER LOCAL] config/producer.env updated: KAFKA_BOOTSTRAP=${kafka}:9093" -ForegroundColor Green
 }
 if($ui -and $ui -ne 'None'){

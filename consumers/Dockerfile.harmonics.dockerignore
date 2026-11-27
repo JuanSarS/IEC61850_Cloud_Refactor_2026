@@ -1,0 +1,7 @@
+**
+!consumers/
+!signal_processing/
+!signal_processing/*.py
+!consumers/requirements.txt
+!consumers/common.py
+!consumers/harmonic_calc.py

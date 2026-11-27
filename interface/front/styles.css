@@ -310,3 +310,27 @@ button:hover {
   .charts > .chart-card { grid-column: 1 / -1; }
   .charts > .plane-card { grid-column: auto; }
 }
+.view-tabs, .selection-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.view-tabs { margin-top: .85rem; }
+.view-tabs button[aria-pressed="true"], #harmonicRun { background: var(--accent); border-color: var(--accent); color: white; }
+.control-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); align-items: end; }
+.control-grid > *, .filters-row > *, .chart-card, .layout > * { min-width: 0; }
+.control-grid input, .control-grid select, .tag-item select { display: block; width: 100%; min-width: 0; }
+.tag-item { grid-template-columns: minmax(0, 1fr); }
+.selection-bar:not([hidden]) { margin-top: 0; }
+#selectionText { line-height: 1.6; overflow-wrap: anywhere; }
+#unlockCursor[aria-pressed="true"] { background: #0f766e; border-color: #0f766e; color: #fff; }
+#harmonicStatus, #statusText { overflow-wrap: anywhere; min-width: 0; }
+#harmonicResult .chart-meta { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+#harmonicResult .harmonic-axis { min-height: 230px; }
+#harmonicResult .harmonic-col { width: 36px; }
+#harmonicResult .harmonic-col-track { height: 160px; width: 20px; }
+.quality-invalid { color: #b91c1c; }
+.quality-degraded { color: #854d0e; }
+@media (max-width: 480px) {
+  .layout { padding: 8px; gap: 10px; }
+  .panel { padding: 10px; }
+  .chart-controls button { padding: 5px 8px; }
+}
+.filters-row:has(.tag-filters:empty) { grid-template-columns: minmax(0, 1fr); }
+.filters-row > :has(.tag-filters:empty) { display: none; }

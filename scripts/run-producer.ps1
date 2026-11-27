@@ -1,37 +1,62 @@
 [CmdletBinding()]
 param(
- [ValidateSet('Mock','Comtrade','SV','PCAP','CSV')][string]$Mode='Mock',
+ [ValidateSet('Mock','Comtrade','SV','PCAP','CSV','MU320')][string]$Mode='Mock',
  [ValidateRange(1,4800)][int]$BatchSize=100,
- [int]$Duration=10,[string]$Scenario='mixed',[string]$File='',
+ [int]$Duration=10,[ValidateSet('steady','variable')][string]$ThroughputProfile='steady',[string]$Scenario='mixed',[string]$File='',
  [string]$Interface='Ethernet',
- [switch]$Loop
+ [switch]$Loop,
+ [switch]$NoRefresh,
+ [switch]$ActivePtp,
+ [switch]$SelfTest,
+ [switch]$ListAdapters,
+ [ValidateSet('Kafka','Null')][string]$Mu320Transport='Kafka',
+ [string[]]$Mu320Args=@()
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $envFile=Join-Path $root 'config/producer.env'
-Write-Host "Consultando IP actual de Kafka..." -ForegroundColor Cyan
-
-& (Join-Path $PSScriptRoot 'status.ps1')
-
-if (-not (Test-Path $envFile)) {
-    throw "No se pudo generar config/producer.env."
+$isMu320 = $Mode -eq 'MU320'
+if (-not $isMu320 -and ($ActivePtp -or $SelfTest -or $ListAdapters -or $Mu320Args.Count -or
+    $PSBoundParameters.ContainsKey('Mu320Transport'))) { throw 'Las opciones PTP requieren -Mode MU320.' }
+if ($SelfTest -and $ListAdapters) { throw 'Elige -SelfTest o -ListAdapters.' }
+$localDiagnostic = $isMu320 -and ($SelfTest -or $ListAdapters -or $Mu320Transport -eq 'Null')
+if (-not $NoRefresh -and -not $localDiagnostic) {
+    Write-Host 'Consultando la direccion actual de Kafka...' -ForegroundColor Cyan
+    & (Join-Path $PSScriptRoot 'status.ps1')
 }
+if (-not $localDiagnostic -and -not (Test-Path -LiteralPath $envFile) -and -not $env:KAFKA_BOOTSTRAP -and
+    -not ($Mu320Args -match '^--target(=|$)')) {
+    throw 'Configura config/producer.env o KAFKA_BOOTSTRAP antes de publicar.'
+}
+if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw 'Python no esta disponible.' }
 
-Write-Host "[OK] Configuracion Kafka actualizada." -ForegroundColor Green
 Push-Location $root
 try {
- $args=@('sv_consumer_generic.py','--batch-size',"$BatchSize")
- switch ($Mode) {
-  'Mock' {$args+=@('--dummy-4800','--dummy-duration',"$Duration",'--dummy-scenario',$Scenario)}
-  'Comtrade' {$args+=@('--comtrade','--comtrade-rate','4800');if($File){$args+=@('--comtrade-file',$File)}}
-  'SV' {$args+=@('--iface',$Interface,'--profile','9-2le')}
-  'PCAP' {if(-not $File){throw '-File path is required for PCAP'};$args+=@('--pcap',$File,'--profile','9-2le')}
-  'CSV' {if(-not $File){throw '-File path is required for CSV'};$args+=@('--csv',$File,'--csv-rate','4800')}
+ if ($isMu320) {
+     $pythonArgs=@('mu320_productor_windows_final.py')
+     if ($SelfTest) { $pythonArgs += '--self-test' }
+     elseif ($ListAdapters) { $pythonArgs += '--list' }
+     else {
+         $pythonArgs += @('--adapter',$Interface,'--transport',$Mu320Transport.ToLowerInvariant())
+         if ($PSBoundParameters.ContainsKey('BatchSize')) { $pythonArgs += @('--batch-size',"$BatchSize") }
+         if ($Loop) { $pythonArgs += @('--seconds','0') }
+         elseif ($PSBoundParameters.ContainsKey('Duration')) { $pythonArgs += @('--seconds',"$Duration") }
+         if ($ActivePtp) { $pythonArgs += '--active' }
+         $pythonArgs += $Mu320Args
+     }
+     Write-Host '[LOCAL] MU320 Windows/Npcap'
+ } else {
+     $pythonArgs=@('sv_consumer_generic.py','--batch-size',"$BatchSize")
+     switch ($Mode) {
+         'Mock' {if($Loop){$Duration=0}; $pythonArgs+=@('--dummy-4800','--dummy-duration',"$Duration",'--dummy-scenario',$Scenario,'--dummy-profile',$ThroughputProfile)}
+         'Comtrade' {$pythonArgs+=@('--comtrade','--comtrade-rate','4800'); if($File){$pythonArgs+=@('--comtrade-file',$File)}}
+         'SV' {$pythonArgs+=@('--iface',$Interface,'--profile','9-2le')}
+         'PCAP' {if(-not $File){throw '-File path is required for PCAP'}; $pythonArgs+=@('--pcap',$File,'--profile','9-2le')}
+         'CSV' {if(-not $File){throw '-File path is required for CSV'}; $pythonArgs+=@('--csv',$File,'--csv-rate','4800')}
+     }
+     if ($Mode -eq 'Comtrade' -and $Loop) { $pythonArgs += '--comtrade-loop' }
+     Write-Host "[LOCAL] Mode $Mode; samples per Kafka message $BatchSize"
  }
- if ($Mode -eq 'Comtrade' -and $Loop) {
-    $args += '--comtrade-loop'
- }
- Write-Host "[LOCAL] Mode $Mode; samples per Kafka message $BatchSize"
- & python @args
- if($LASTEXITCODE -ne 0){throw "Producer failed with exit code $LASTEXITCODE"}
-}finally{Pop-Location}
+ & python @pythonArgs
+ if ($LASTEXITCODE -ne 0) { throw "Producer failed with exit code $LASTEXITCODE" }
+} finally { Pop-Location }

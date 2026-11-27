@@ -37,7 +37,7 @@ PROJECT_SCHEMA = {
     },
     "throughput": {
         "tags": ["topic", "consumer"],
-        "fields": ["messages_per_sec", "samples_per_sec"],
+        "fields": ["messages_per_sec", "samples_per_sec", "samples_persisted_per_sec"],
     },
 }
 
@@ -59,7 +59,7 @@ DEFAULT_VIEWS = {
         },
     },
     "ClarkeMeasurements": {
-        "default_fields": ["alpha_v", "beta_v", "alpha_i", "beta_i"],
+        "default_fields": ["alpha_v", "beta_v", "zero_v", "alpha_i", "beta_i", "zero_i"],
         "groups": {
             "Clarke Voltages": ["alpha_v", "beta_v", "zero_v"],
             "Clarke Currents": ["alpha_i", "beta_i", "zero_i"],
@@ -89,7 +89,7 @@ DEFAULT_VIEWS = {
         "groups": {"Latency": ["latency_ms"]},
     },
     "throughput": {
-        "default_fields": ["messages_per_sec", "samples_per_sec"],
-        "groups": {"Throughput": ["messages_per_sec", "samples_per_sec"]},
+        "default_fields": ["messages_per_sec", "samples_per_sec", "samples_persisted_per_sec"],
+        "groups": {"Throughput": ["messages_per_sec", "samples_per_sec", "samples_persisted_per_sec"]},
     },
 }

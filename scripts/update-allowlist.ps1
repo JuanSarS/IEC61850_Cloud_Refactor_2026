@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([string]$Profile='opendss-deployer',[string]$Region='us-east-2',[string]$Stack='iec61850-lab-2026',[string]$ProducerCidr='',[string]$ViewerCidr='')
 $ErrorActionPreference='Stop'
-$state=Join-Path $PSScriptRoot '.state.json'
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
 if(Test-Path $state){
  $s=Get-Content $state -Raw|ConvertFrom-Json
  if(-not $PSBoundParameters.ContainsKey('Profile')){$Profile=$s.Profile}

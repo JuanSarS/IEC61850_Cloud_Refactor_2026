@@ -7,8 +7,8 @@ matplotlib==3.10.6
 # --- InfluxDB ---
 influxdb-client==1.49.0
 
-# --- Quix Streams (procesamiento Kafka) ---
-quixstreams==3.22.0
+# --- Cliente Kafka con confirmacion explicita de offsets ---
+confluent-kafka>=2.4,<3
 
 # --- Logging Loki (solo si lo usas realmente) ---
 python-logging-loki==0.3.1

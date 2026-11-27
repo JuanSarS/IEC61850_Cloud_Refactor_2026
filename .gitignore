@@ -1,5 +1,12 @@
 loki/.htpasswd
 deploy/.state.json
+scripts/.state.json
+.env
+.env.*
+*.env
+!*.env.example
+.aws/
+.pytest_cache/
 *.pyc
 __pycache__/
 *.zip
@@ -7,3 +14,6 @@ __pycache__/
 .venv/
 monitor/state/
 *-private.zip
+mu320_pendientes.jsonl
+mu320_reporte.json
+evidencia-lab/

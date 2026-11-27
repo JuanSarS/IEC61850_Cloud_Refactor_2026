@@ -57,7 +57,7 @@ def sample_at(index: int, scenario: str = "mixed", *, start_utc=None) -> dict:
     }
 
 
-def run_dummy_4800(output, duration: float = 10.0, scenario: str = "mixed") -> dict:
+def run_dummy_4800(output, duration: float = 10.0, scenario: str = "mixed", profile: str = "steady") -> dict:
     """Pace in small bursts for 4,800 *logical* samples/s. Fail if rate not met.
 
     The API only reports successful enqueue. KafkaOutput.close() independently checks
@@ -65,30 +65,45 @@ def run_dummy_4800(output, duration: float = 10.0, scenario: str = "mixed") -> d
     """
     if output is None:
         raise SystemExit('--dummy-4800 requires --kafka-bootstrap')
-    if not (0.1 <= duration <= 1800):
-        raise SystemExit('duration must be between 0.1 and 1800 seconds')
-    total = int(round(duration * RATE_HZ))
-    if total <= 0:
-        raise SystemExit('invalid sample count')
+    if duration != 0 and not 0.1 <= duration <= 1800:
+        raise SystemExit("duration must be 0 (continuous) or between 0.1 and 1800 seconds")
+    if profile not in {"steady", "variable"}:
+        raise ValueError("Invalid synthetic throughput profile")
+    total = int(round(duration * RATE_HZ)) if duration else None
     start_utc = datetime.now(timezone.utc)
     started = time.perf_counter()
-    count = 0
-    print(f'[LOCAL MOCK] rate={RATE_HZ} logical samples/s, count={total}, scenario={scenario}, point={MEASURE_POINT}')
-    while count < total:
-        elapsed = time.perf_counter() - started
-        # Work in 5ms bursts so Windows scheduling jitter does not require 208us sleeps.
-        due = min(total, max(count, int((elapsed + 0.005) * RATE_HZ)))
-        if due == count:
-            time.sleep(0.001)
-            continue
-        while count < due:
-            output.send(sample_at(count, scenario, start_utc=start_utc))
-            count += 1
-    elapsed = time.perf_counter() - started
-    rate = count / elapsed
-    result = {'samples_offered': count, 'elapsed_s': round(elapsed, 3), 'offered_samples_per_s': round(rate, 1), 'nominal_sample_rate_hz': RATE_HZ, 'scenario': scenario}
-    print('[LOCAL MOCK] ' + str(result))
-    # 3% tolerance on total throughput, reflecting non-hard-realtime operating system.
-    if rate < 0.97 * RATE_HZ:
-        raise RuntimeError(f'4800 samples/s NOT sustained at producer: {rate:.1f}/s. Check local CPU and Kafka connection.')
+    count = offered = 0
+    print(f"[LOCAL MOCK] rate={RATE_HZ} Hz, count={total}, scenario={scenario}, profile={profile}, point={MEASURE_POINT}")
+    try:
+        while total is None or count < total:
+            elapsed = time.perf_counter() - started
+            due = max(count, int((elapsed + 0.005) * RATE_HZ))
+            if total is not None:
+                due = min(total, due)
+            if due == count:
+                time.sleep(0.001)
+                continue
+            while count < due:
+                # Every 20 s, offer 4800, 3600 or 2400 frames/s. Keep the original
+                # simulated 4800 Hz acquisition timestamps and sample counters.
+                phase = (count // (20 * RATE_HZ)) % 3 if profile == "variable" else 0
+                if count % 4 < 4 - phase:
+                    output.send(sample_at(count, scenario, start_utc=start_utc))
+                    offered += 1
+                elif hasattr(output, "note_synthetic_drop"):
+                    output.note_synthetic_drop()
+                count += 1
+    except KeyboardInterrupt:
+        if total is not None:
+            raise
+
+    elapsed = max(time.perf_counter() - started, 1e-9)
+    result = {
+        "samples_captured": count, "samples_offered": offered, "synthetic_dropped": count - offered,
+        "elapsed_s": round(elapsed, 3), "offered_samples_per_s": round(offered / elapsed, 1),
+        "nominal_sample_rate_hz": RATE_HZ, "scenario": scenario, "profile": profile,
+    }
+    print("[LOCAL MOCK] " + str(result))
+    if total is not None and count / elapsed < .97 * RATE_HZ:
+        raise RuntimeError(f"Synthetic acquisition clock ran at {count / elapsed:.1f} samples/s")
     return result

@@ -1,4 +1,4 @@
-import importlib.util
+from unittest.mock import patch
 import os
 import unittest
 from pathlib import Path
@@ -7,7 +7,7 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[1]
-IA_APP_PATH = ROOT / "Cloud" / "IA-service" / "app.py"
+IA_MODEL_PATH = ROOT / "consumers" / "harmonics_clarke_CNN_LSTM.h5"
 
 # Harmonic list used when the model was trained.
 HARMONIC_LIST = [3, 5, 7, 9, 11, 13, 15, 17, 21, 23, 27, 29, 31, 33]
@@ -42,6 +42,7 @@ def repeat_quarter_signal(signal, repeats=4):
     return expanded[: len(signal)]
 
 
+@unittest.skipUnless(os.getenv("IEC_TEST_AI") == "1", "Inferencia IA fuera de la suite por defecto")
 class IAModelInferenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -50,22 +51,9 @@ class IAModelInferenceTests(unittest.TestCase):
         except Exception as exc:
             raise unittest.SkipTest(f"TensorFlow no disponible: {exc}")
 
-        model_candidates = [
-            ROOT / "Cloud" / "IA-service" / "harmonics_clarke_CNN_LSTM.h5",
-            ROOT / "harmonics_clarke_CNN_LSTM.h5",
-        ]
-        model_path = next((p for p in model_candidates if p.exists()), None)
-        if model_path is None:
-            raise unittest.SkipTest("No se encontró un archivo .h5 del modelo para probar inferencia.")
-
-        os.environ["MODEL_PATH"] = str(model_path)
-
-        spec = importlib.util.spec_from_file_location("ia_app_test_module", IA_APP_PATH)
-        module = importlib.util.module_from_spec(spec)
-        assert spec.loader is not None
-        spec.loader.exec_module(module)
-        module.load()
-        cls.ia_app = module
+        with patch.dict(os.environ, {"IA_MODEL_PATH": str(IA_MODEL_PATH)}):
+            from consumers import consumer_IA
+        cls.consumer_ia = consumer_IA
 
     def test_predict_known_signal_detects_main_harmonics(self):
         # Signal with strong known harmonics.
@@ -77,12 +65,11 @@ class IAModelInferenceTests(unittest.TestCase):
         alpha = repeat_quarter_signal(alpha)
         beta = repeat_quarter_signal(beta)
 
-        payload = self.ia_app.PredictRequest(alpha=alpha.tolist(), beta=beta.tolist())
-        out = self.ia_app.predict(payload)
-
-        self.assertIn("predicted_amplitudes", out)
-        preds = np.asarray(out["predicted_amplitudes"], dtype=float)
-
+        expected_samples = self.consumer_ia.CYCLE_SAMPLES
+        grid = np.arange(expected_samples) * len(alpha) / expected_samples
+        alpha = np.interp(grid, np.arange(len(alpha)), alpha)
+        beta = np.interp(grid, np.arange(len(beta)), beta)
+        preds = self.consumer_ia.call_harmonic_model(alpha, beta)
         self.assertEqual(preds.shape[0], len(HARMONIC_LIST))
         self.assertTrue(np.isfinite(preds).all())
 

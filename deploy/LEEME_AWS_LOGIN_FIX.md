@@ -6,12 +6,12 @@
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\deploy\install-awscli.ps1  # Solo si no esta instalado
-.\deploy\check-aws.ps1       # Preflight sin crear recursos (inicia sesion si hace falta)
-.\deploy\deploy.ps1          # Inicia sesion si hace falta
-.\deploy\status.ps1          # Descubre la IP dinamica de Kafka y la URL web
-.\deploy\smoke.ps1 -ProducerMode Mock -BatchSize 100 -Duration 3
-.\deploy\destroy.ps1         # Al terminar, evita cargos continuos
+.\scripts\install-awscli.ps1  # Solo si no esta instalado
+.\scripts\check-aws.ps1       # Preflight sin crear recursos (inicia sesion si hace falta)
+.\scripts\deploy.ps1          # Inicia sesion si hace falta
+.\scripts\status.ps1          # Descubre la IP dinamica de Kafka y la URL web
+.\scripts\smoke.ps1 -ProducerMode Mock -BatchSize 100 -Duration 3
+.\scripts\destroy.ps1         # Al terminar, evita cargos continuos
 ```
 
 El script `deploy.ps1` ahora puede usar `aws login --profile opendss-deployer` (AWS CLI 2.32+) y la sesion de AWS Console; si el perfil tiene configuracion SSO utiliza `aws sso login`. No es necesario abrir una sesion antes de iniciar `deploy.ps1`.

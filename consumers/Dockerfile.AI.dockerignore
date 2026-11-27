@@ -1,0 +1,8 @@
+**
+!consumers/
+!signal_processing/
+!signal_processing/*.py
+!consumers/requirements_ai.txt
+!consumers/common.py
+!consumers/consumer_IA.py
+!consumers/harmonics_clarke_CNN_LSTM.h5

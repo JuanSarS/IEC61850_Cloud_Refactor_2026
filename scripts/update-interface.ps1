@@ -3,7 +3,8 @@
 param([switch]$KeepArtifact)
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$stateFile = Join-Path $PSScriptRoot '.state.json'
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$stateFile = Get-DeploymentStatePath
 if (-not (Test-Path $stateFile)) { throw 'Missing deploy/.state.json. Run from the deployed project.' }
 $state = Get-Content $stateFile -Raw | ConvertFrom-Json
 $Profile = [string]$state.Profile
@@ -40,11 +41,22 @@ root = Path(sys.argv[1])
 interface = root / 'interface'
 assert (interface / 'front/index.html').is_file()
 assert (interface / 'back/app/services/series_service.py').is_file()
+shared = root / 'signal_processing'
+assert (shared / 'harmonics.py').is_file()
+runtime = [root / ('deploy/' + name) for name in ('compose.aws.yml', 'start-node.sh')]
 with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as z:
-    for p in sorted(interface.rglob('*')):
-        if not p.is_file() or any(x.startswith('.') or x == '__pycache__' for x in p.relative_to(interface).parts): continue
-        if p.suffix.lower() not in ('.js','.html','.css','.conf','.sh','.py') and p.name not in ('Dockerfile','Dockerfile.aws','requirements.txt'): continue
-        z.write(p, p.relative_to(root).as_posix())
+    for p in sorted([*interface.rglob('*'), *shared.glob('*.py'), *runtime]):
+        if not p.is_file() or p.is_symlink() or p.resolve() != p.absolute():
+            continue
+        rel = p.relative_to(root)
+        if any(x.startswith('.') or x == '__pycache__' for x in rel.parts):
+            continue
+        if p not in runtime and p.suffix.lower() not in ('.js','.html','.css','.conf','.sh','.py','.dockerignore') and p.name not in ('Dockerfile','Dockerfile.aws','requirements.txt'):
+            continue
+        if p.suffix == '.sh':
+            z.writestr(rel.as_posix(), p.read_bytes().replace(b"\r\n", b"\n"))
+        else:
+            z.write(p, rel.as_posix())
 '@
     $pyFile = Join-Path $tmp 'package-interface.py'
     $python | Set-Content -LiteralPath $pyFile -Encoding ascii
@@ -58,7 +70,8 @@ with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED) as z:
     if (-not $url.StartsWith('https://')) { throw 'Invalid update URL.' }
     $url64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($url))
     $remote = @'
-set -eu
+#!/bin/bash
+set -euo pipefail
 ROOT=/opt/iec61850/IEC61850_Cloud_Refactor_2026
 cd "$ROOT"
 WORK=$(mktemp -d /var/tmp/iec-interface.XXXXXX)
@@ -70,9 +83,27 @@ unset URL
 unzip -oq "$WORK/interface.zip" -d "$WORK"
 test -s "$WORK/interface/front/index.html"
 test -s "$WORK/interface/back/app/services/series_service.py"
+ASSETS=(interface signal_processing deploy/compose.aws.yml deploy/start-node.sh)
 BACKUP="$ROOT/interface-backup-$(date -u +%Y%m%dT%H%M%S)-$$"
-mv "$ROOT/interface" "$BACKUP"
-mv "$WORK/interface" "$ROOT/interface"
+for item in "${ASSETS[@]}"; do test -e "$WORK/$item"; done
+mkdir -p "$BACKUP/deploy"
+installed=()
+backup_and_install() {
+    local item
+    for item in "${ASSETS[@]}"; do
+        if [[ -e "$ROOT/$item" ]]; then mv "$ROOT/$item" "$BACKUP/$item" || return 1; fi
+        installed+=("$item")
+        mv "$WORK/$item" "$ROOT/$item" || return 1
+    done
+}
+restore_assets() {
+    local failed="$ROOT/interface-failed-$(date -u +%Y%m%dT%H%M%S)-$$" item
+    mkdir -p "$failed/deploy"
+    for item in "${installed[@]}"; do
+        if [[ -e "$ROOT/$item" ]]; then mv "$ROOT/$item" "$failed/$item"; fi
+        if [[ -e "$BACKUP/$item" ]]; then mv "$BACKUP/$item" "$ROOT/$item"; fi
+    done
+}
 start_interface() {
     if systemctl is-active --quiet iec61850-node.service; then
         bash deploy/start-node.sh interface
@@ -92,15 +123,14 @@ check_interface() {
     done
     return 1
 }
-if start_interface && check_interface; then
+if backup_and_install && start_interface && check_interface; then
     echo "[OK] Interface rebuilt and InfluxDB health verified"
     echo "Backup: $BACKUP"
     docker ps --format '{{.Names}} {{.Status}}'
 else
     echo '[ERROR] Interface update failed. Restoring previous code.' >&2
     journalctl -u iec61850-node.service -n 20 --no-pager >&2 || true
-    mv "$ROOT/interface" "$ROOT/interface-failed-$(date -u +%Y%m%dT%H%M%S)-$$"
-    mv "$BACKUP" "$ROOT/interface"
+    restore_assets
     start_interface || true
     exit 1
 fi
@@ -109,6 +139,7 @@ fi
     # Normalize Windows CRLF to Linux LF before sending to SSM.
     $remote = $remote.Replace("`r`n", "`n").Replace("`r", "`n")
     $paramFile = Join-Path $tmp 'params.json'
+    $remote = "bash <<'IEC_INTERFACE_UPDATE'" + [char]10 + $remote + [char]10 + 'IEC_INTERFACE_UPDATE'
     @{commands=@($remote);executionTimeout=@('1800')} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $paramFile -Encoding ascii
     $cmd = (Invoke-AwsChecked @('ssm','send-command','--instance-ids',$id,'--document-name','AWS-RunShellScript','--parameters',"file://$paramFile",'--query','Command.CommandId','--output','text') | Out-String).Trim()
     $sent = $true

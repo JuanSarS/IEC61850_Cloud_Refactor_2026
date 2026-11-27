@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CWS Time-Series Viewer</title>
+  <title>IEC 61850 · Monitor de formas de onda</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.min.css" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -13,20 +13,23 @@
   <main class="layout">
     <header class="panel">
       <h1>IEC 61850 · Monitor de formas de onda</h1>
-      <p>Mediciones almacenadas en InfluxDB. Eje temporal UTC o relativo; analisis de Clarke por cursor.</p>
-      <p><a href="./harmonics.html">Abrir interfaz Harmonics</a></p>
-      <p><a href="./harmonics_raw.html">Abrir interfaz Harmonics Raw</a></p>
+      <p>Formas de onda, trayectorias de Clarke y espectros armónicos.</p>
+      <nav class="view-tabs" aria-label="Vistas">
+        <button type="button" data-view="wave" aria-pressed="true">Series y Clarke</button>
+        <button type="button" data-view="calculated" aria-pressed="false">Armónicos calculados</button>
+        <button type="button" data-view="stored" aria-pressed="false">Armónicos almacenados</button>
+      </nav>
     </header>
 
     <section class="panel controls" id="controls">
       <div class="control-grid">
         <label>
-          API Base URL
+          URL de la API
           <input id="apiBase" type="text" value="http://localhost:5050" />
         </label>
 
         <label>
-          Medicion
+          Medición
           <select id="measurement"></select>
         </label>
 
@@ -36,7 +39,7 @@
         </label>
 
         <label>
-          Preset de rango
+          Rango
           <select id="presetRange">
             <option value="-100ms">Ultimos 100 ms</option>
             <option value="-200ms" selected>Ultimos 200 ms</option>
@@ -51,21 +54,21 @@
         </label>
 
         <label>
-          Inicio custom (UTC)
-          <input id="startTime" type="datetime-local" disabled />
+          Inicio (Colombia)
+          <input id="startTime" type="datetime-local" step="0.001" disabled />
         </label>
 
         <label>
-          Fin custom (UTC)
-          <input id="stopTime" type="datetime-local" disabled />
+          Fin (Colombia)
+          <input id="stopTime" type="datetime-local" step="0.001" disabled />
         </label>
 
         <label>
           Modo de consulta
           <select id="queryMode">
-            <option value="raw" selected>Raw (sin reducir forma de onda)</option>
-            <option value="auto">Auto (raw para ondas)</option>
-            <option value="aggregate">Resumen agregado (no forma de onda)</option>
+            <option value="raw" selected>Raw</option>
+            <option value="auto">Auto</option>
+            <option value="aggregate">Resumen agregado</option>
           </select>
         </label>
 
@@ -78,17 +81,17 @@
         </label>
 
         <label>
-          Every (modo aggregate)
+          Intervalo agregado
           <input id="every" type="text" placeholder="ej. 1ms o 500us" />
         </label>
 
         <label>
-          Max puntos por serie
+          Puntos máximos por serie
           <input id="maxPoints" type="number" min="200" step="100" value="10000" max="50000" />
         </label>
 
         <label>
-          Auto refresh
+          Refresco automático
           <select id="autoRefresh">
             <option value="off">Off</option>
             <option value="on" selected>On</option>
@@ -96,39 +99,32 @@
         </label>
 
         <label>
-          Intervalo refresh (ms)
+          Frecuencia de refresco (ms)
           <input id="refreshMs" type="number" min="200" step="100" value="2000" />
         </label>
         <label>Eje temporal
           <select id="timeAxis">
-            <option value="utc" selected>Timestamp UTC</option>
+            <option value="utc" selected>Hora de Colombia</option>
             <option value="ms">Relativo (ms)</option>
             <option value="s">Relativo (s)</option>
           </select>
         </label>
         <label id="clarkeViewWrap" hidden>Plano Clarke
           <select id="clarkeView">
-            <option value="cycle" selected>Un periodo alrededor del cursor</option>
-            <option value="all">Todo el intervalo consultado</option>
+            <option value="selection" selected>Intervalo A–B</option>
+            <option value="all">Todo visible</option>
           </select>
         </label>
-        <label id="nominalHzWrap" hidden>Frecuencia para seleccionar periodo
-          <input id="nominalHz" type="number" min="1" max="1000" step="0.1" value="60" />
-        </label>
+
       </div>
       <p id="waveformNotice" class="waveform-notice"></p>
-      <div class="selection-bar" id="selectionBar" hidden>
-        <strong id="selectionText">Mueva el cursor sobre una grafica temporal.</strong>
-        <button id="unlockCursor" type="button">Liberar cursor</button>
-      </div>
-
       <div class="filters-row">
         <div>
-          <h3>Tags adicionales</h3>
+          <h3>Filtros adicionales</h3>
           <div id="tagFilters" class="tag-filters"></div>
         </div>
         <div>
-          <h3>Fields</h3>
+          <h3>Campos</h3>
           <div class="field-actions">
             <button id="selectAllFields" type="button">Seleccionar todo</button>
             <button id="selectVoltageCurrent" type="button">Voltaje + Corriente</button>
@@ -145,12 +141,47 @@
       </div>
     </section>
 
+    <section class="panel selection-bar" id="selectionBar" aria-label="Selección temporal">
+      <div id="selectionText" aria-live="polite">Consulta una serie Raw para fijar A y B.</div>
+      <div class="selection-actions">
+        <label>Cursor activo <select id="activeCursor"><option value="0">A (inicio)</option><option value="1">B (fin)</option></select></label>
+        <button id="unlockCursor" type="button" aria-pressed="false">Fijar intervalo</button>
+        <button type="button" data-cycles="1">1 ciclo</button>
+        <button type="button" data-cycles="2">2 ciclos</button>
+        <button type="button" data-cycles="6">6 ciclos</button>
+        <button type="button" data-cycles="12">12 ciclos</button>
+        <button type="button" data-cycles="all">Todo el intervalo</button>
+      </div>
+    </section>
+
+    <section class="panel" id="harmonicPanel" hidden>
+      <div class="control-grid">
+        <label>MeasurePoint <select id="harmonicPoint"></select></label>
+        <label>Señal <select id="harmonicSignal"><option value="voltages">Tensión</option><option value="currents">Corriente</option></select></label>
+        <label>Fase <select id="harmonicPhase"><option>A</option><option>B</option><option>C</option></select></label>
+        <label id="storedScopeWrap">Espectro almacenado
+          <select id="storedScope"><option value="latest">Último completo</option><option value="selection">Intervalo A–B</option><option value="historical">Fecha y hora históricas</option></select>
+        </label>
+        <label id="historyWrap" hidden>Fecha y hora (Colombia)
+          <input id="harmonicHistory" type="datetime-local" step="0.001">
+        </label>
+        <label>Escala de barras <select id="harmonicScale"><option value="rms">Amplitud RMS</option><option value="percent">% de la fundamental</option></select></label>
+      </div>
+      <div class="action-row">
+        <button id="harmonicRun" type="button">Calcular A–B</button>
+        <label class="field-item"><input id="hideFundamental" type="checkbox"> Ocultar H1 en las barras</label>
+        <span id="harmonicStatus" role="status"></span>
+      </div>
+      <div id="harmonicResult"></div>
+    </section>
+
     <section class="panel metrics" id="queryStats"></section>
 
     <section class="charts" id="charts"></section>
+    <footer class="legacy-links"><a href="./harmonics.html">Vista histórica V3</a> · <a href="./harmonics_raw.html">Vista histórica Raw</a></footer>
   </main>
 
-  <script type="module" src="./app.js?v=20261126-waveform-v3"></script>
+  <script type="module" src="./app.js?v=20261127-analysis"></script>
 </body>
 
 </html>

@@ -1,3 +1,4 @@
+import json
 import os
 
 
@@ -24,6 +25,23 @@ class Settings:
         self.max_query_points = _to_int(os.getenv("MAX_QUERY_POINTS", "50000"), 50000)
         self.sample_interval_us = _to_int(os.getenv("SAMPLE_INTERVAL_US", "208"), 208)
         self.metadata_cache_ttl_sec = _to_int(os.getenv("METADATA_CACHE_TTL_SEC", "20"), 20)
+
+        self.harm_analysis_max_ms = _to_int(os.getenv("HARM_ANALYSIS_MAX_MS", "2000"), 2000)
+        self.harm_analysis_max_samples = _to_int(os.getenv("HARM_ANALYSIS_MAX_SAMPLES", "12000"), 12000)
+        self.measure_point_units = {
+            point: {"voltages": "V", "currents": "A"}
+            for point in ("MOCK_GE_MU_4800", "MU01_MU01", "COMTRADE_REF_BASE_LOC_AG99")
+        }
+        configured_units = json.loads(os.getenv("MEASURE_POINT_UNITS_JSON", "{}"))
+        if not isinstance(configured_units, dict):
+            raise ValueError("MEASURE_POINT_UNITS_JSON must be a JSON object")
+        for point, units in configured_units.items():
+            if not isinstance(units, dict) or any(
+                key not in ("voltages", "currents") or unit not in
+                (("V", "kV") if key == "voltages" else ("A", "kA")) for key, unit in units.items()
+            ):
+                raise ValueError("Invalid MeasurePoint units")
+            self.measure_point_units[point] = units
 
         raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
         self.allowed_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]

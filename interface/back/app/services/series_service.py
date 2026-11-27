@@ -1,4 +1,5 @@
 import json
+from itertools import chain
 import logging
 import math
 import statistics
@@ -7,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Dict, List
 
 from app.schema import PROJECT_SCHEMA
+from app.services.harmonic_storage import expand_spectrum, historical_rms, spectrum_query
 from app.utils.flux_utils import escape_flux_string, make_equals_filter
 from app.utils.time_utils import expr_to_epoch_us, normalize_time_param, pick_aggregate_every
 
@@ -20,11 +22,13 @@ class SeriesService:
         default_max_points: int,
         max_query_points: int,
         sample_interval_us: int,
+        measure_point_units=None,
     ) -> None:
         self.influx_service = influx_service
         self.default_max_points = max(200, default_max_points)
         self.max_query_points = max(500, max_query_points)
         self.sample_interval_us = max(1, sample_interval_us)
+        self.measure_point_units = measure_point_units or {}
 
     def _dt_to_epoch_us(self, value) -> int:
         if isinstance(value, datetime):
@@ -41,6 +45,18 @@ class SeriesService:
             delta = dt.astimezone(timezone.utc) - datetime(1970, 1, 1, tzinfo=timezone.utc)
             return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
         raise ValueError(f"Unsupported timestamp value: {value}")
+
+    def _unit(self, field, tags):
+        if field.endswith("_ms"):
+            return "ms"
+        if field in {"messages_per_sec", "samples_per_sec", "samples_persisted_per_sec"}:
+            return "mensajes/s" if field.startswith("messages") else "muestras/s"
+        units = self.measure_point_units.get(tags.get("MeasurePoint"), {})
+        if field.startswith("V_") or field.endswith("_v"):
+            return units.get("voltages")
+        if field.startswith("I_") or field.endswith("_i"):
+            return units.get("currents")
+        return None
 
     def _decimate(self, epoch_us: List[int], values: List[float], max_points: int):
         size = len(epoch_us)
@@ -147,9 +163,18 @@ class SeriesService:
 
         if aggregate_applied and every_value:
             aggregate_fn = "mean" if waveform else "last"
-            flux_lines.append(f"  |> aggregateWindow(every: {every_value}, fn: {aggregate_fn}, createEmpty: false)")
+            time_argument = ', timeSrc: "_time"' if measurement == "Harmonics" else ""
+            flux_lines.append(
+                f"  |> aggregateWindow(every: {every_value}, fn: {aggregate_fn}, createEmpty: false{time_argument})"
+            )
 
         keep_columns = ["_time", "_field", "_value"] + PROJECT_SCHEMA[measurement]["tags"]
+        raw_wave = waveform and not aggregate_applied
+        if raw_wave:
+            # Refuse oversized tables instead of decimating or returning partial Raw.
+            flux_lines.append(f"  |> limit(n: {max_points + 1})")
+            flux_lines.append('  |> map(fn: (r) => ({r with sample_ns: int(v: r._time)}))')
+            keep_columns.append("sample_ns")
         keep_csv = ", ".join([f'"{column}"' for column in keep_columns])
         flux_lines.append(f"  |> keep(columns: [{keep_csv}])")
         flux_lines.append('  |> sort(columns: ["_time"])')
@@ -160,10 +185,19 @@ class SeriesService:
         series_map = {}
         total_raw_points = 0
 
-        for record in self.influx_service.query_stream(flux):
-            value = record.values.get("_value")
-            timestamp = record.values.get("_time")
-            field = record.values.get("_field")
+        rows = (record.values for record in self.influx_service.query_stream(flux))
+        if measurement == "Harmonics":
+            compact = spectrum_query(self.influx_service.bucket, start_expr, stop_expr, filters, every_value)
+            rows = chain(
+                (historical_rms(row) for row in rows),
+                (row for record in self.influx_service.query_stream(compact)
+                 for row in expand_spectrum(record, fields, filters)),
+            )
+
+        for row in rows:
+            value = row.get("_value")
+            timestamp = row.get("_time")
+            field = row.get("_field")
             if value is None or timestamp is None or field is None:
                 continue
 
@@ -174,11 +208,12 @@ class SeriesService:
 
             if not math.isfinite(numeric_value):
                 continue
-            epoch_us = self._dt_to_epoch_us(timestamp)
+            exact_ns = row.get("sample_ns")
+            epoch_us = int(exact_ns) // 1000 if exact_ns is not None else self._dt_to_epoch_us(timestamp)
             tags = {
-                tag: record.values.get(tag)
+                tag: row.get(tag)
                 for tag in PROJECT_SCHEMA[measurement]["tags"]
-                if record.values.get(tag) is not None
+                if row.get(tag) is not None
             }
 
             tag_signature = "|".join(f"{k}={tags[k]}" for k in sorted(tags.keys()))
@@ -192,11 +227,17 @@ class SeriesService:
                     "tags": tags,
                     "epoch_us": [],
                     "values": [],
+                    "sub_us_ns": [],
                 },
             )
             bucket["epoch_us"].append(epoch_us)
             bucket["values"].append(numeric_value)
+            bucket["sub_us_ns"].append(int(exact_ns) % 1000 if exact_ns is not None else 0)
+            if raw_wave and len(bucket["values"]) > max_points:
+                raise ValueError("La serie real supera Max puntos. Acorta el intervalo Raw.")
             total_raw_points += 1
+            if total_raw_points > 12 * self.max_query_points:
+                raise ValueError("Demasiadas series o muestras. Reduce el rango o filtra por MeasurePoint.")
 
         if not series_map:
             elapsed_ms = (time.perf_counter() - started) * 1000
@@ -219,6 +260,8 @@ class SeriesService:
                     "start": start_expr,
                     "stop": stop_expr,
                     "range_us": range_us,
+                    "start_epoch_us": start_epoch_us,
+                    "end_epoch_us": stop_epoch_us,
                     "origin_epoch_us": None,
                 },
                 "stats": {
@@ -233,7 +276,7 @@ class SeriesService:
         total_points = 0
         decimated = False
         for item in series_map.values():
-            ordered = sorted(zip(item["epoch_us"], item["values"]), key=lambda pair: pair[0])
+            ordered = sorted(zip(item["epoch_us"], item["values"], item["sub_us_ns"]), key=lambda row: (row[0], row[2]))
             epoch_us = [pair[0] for pair in ordered]
             values = [pair[1] for pair in ordered]
             if len(epoch_us) > max_points:
@@ -259,6 +302,9 @@ class SeriesService:
                     "tags": item["tags"],
                     "epoch_us": epoch_us,
                     "rel_us": rel_us,
+                    "unit": self._unit(item["field"], item["tags"]),
+                    **({"epoch_sub_us_ns": [row[2] for row in ordered]} if raw_wave and
+                       any(row[2] for row in ordered) else {}),
                     "cadence": cadence,
                     "values": values,
                 }
@@ -285,6 +331,8 @@ class SeriesService:
                 "start": start_expr,
                 "stop": stop_expr,
                 "range_us": range_us,
+                "start_epoch_us": start_epoch_us,
+                "end_epoch_us": stop_epoch_us,
                 "origin_epoch_us": min_epoch,
             },
             "stats": {

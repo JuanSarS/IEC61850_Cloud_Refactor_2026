@@ -29,7 +29,7 @@ function Resolve-AwsCli {
             return [string]$candidate
         }
     }
-    throw 'No se encontro AWS CLI v2. Ejecuta .\deploy\install-awscli.ps1 o instala el MSI oficial.'
+    throw 'No se encontro AWS CLI v2. Ejecuta .\scripts\install-awscli.ps1 o instala el MSI oficial.'
 }
 
 function Invoke-AwsQuiet {

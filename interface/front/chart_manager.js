@@ -1,5 +1,7 @@
 import uPlot from "https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.esm.js";
 
+import { bogotaTimestamp, intervalQuality, medianStep, nsString, quickInterval } from "./selection.js";
+
 const PALETTE = [
   "#0b6aa2",
   "#d97706",
@@ -20,21 +22,22 @@ function inferGroup(measurement, series) {
 
   const field = series.field;
   const signal = series.tags?.signal;
+  const unit = series.unit || "unidad de origen";
 
   if (measurement === "Measurements") {
-    if (field.startsWith("V_")) return "Voltajes";
-    if (field.startsWith("I_")) return "Corrientes";
-    if (field === "latency_ms") return "Latencia";
+    if (field.startsWith("V_")) return `Voltajes (${unit})`;
+    if (field.startsWith("I_")) return `Corrientes (${unit})`;
+    if (field === "latency_ms") return "Latencia (ms)";
   }
 
   if (measurement === "ClarkeMeasurements") {
-    if (field.endsWith("_v")) return "Clarke Voltajes";
-    if (field.endsWith("_i")) return "Clarke Corrientes";
-    if (field === "latency_ms") return "Latencia";
+    if (field.endsWith("_v")) return `Clarke Voltajes (${unit})`;
+    if (field.endsWith("_i")) return `Clarke Corrientes (${unit})`;
+    if (field === "latency_ms") return "Latencia (ms)";
   }
 
   if (measurement === "HarmonicEstimation") {
-    if (signal) return `Harmoncs ${signal}`;
+    if (signal) return `Armónicos ${signal}`;
     return "Harmonics";
   }
 
@@ -45,8 +48,8 @@ function inferGroup(measurement, series) {
     return "Harmonics";
   }
 
-  if (measurement === "latency") return "Latencia de consumidores";
-  if (measurement === "throughput") return "Throughput de consumidores";
+  if (measurement === "latency") return "Latencia de consumidores (ms)";
+  if (measurement === "throughput") return `Rendimiento de consumidores (${unit})`;
 
   return "Series";
 }
@@ -71,10 +74,11 @@ function alignGroup(seriesList, originEpoch = null, markGaps = false) {
   }
 
   const originalEpoch = Array.from(allEpoch).sort((a, b) => a - b);
+  const step = markGaps ? medianStep(originalEpoch) : null;
   const sortedEpoch = [];
   for (const epoch of originalEpoch) {
     const prev = sortedEpoch.at(-1);
-    if (markGaps && prev != null && epoch - prev > 1.5 * 1e6 / 4800) {
+    if (step && prev != null && epoch - prev > 1.5 * step) {
       sortedEpoch.push(Math.floor((epoch + prev) / 2)); // null separator, not a sample
     }
     sortedEpoch.push(epoch);
@@ -110,22 +114,7 @@ function alignGroup(seriesList, originEpoch = null, markGaps = false) {
   };
 }
 
-function fmtEpochUs(epochUs) {
-  const us = Number(epochUs);
-  const ms = Math.floor(us / 1000);
-  const micros = us % 1000000;
-  const d = new Date(ms);
-
-  const yyyy = d.getUTCFullYear();
-  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(d.getUTCDate()).padStart(2, "0");
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  const min = String(d.getUTCMinutes()).padStart(2, "0");
-  const sec = String(d.getUTCSeconds()).padStart(2, "0");
-  const frac = String(micros).padStart(6, "0");
-
-  return `${yyyy}-${mm}-${dd}T${hh}:${min}:${sec}.${frac}Z`;
-}
+const fmtEpochUs = bogotaTimestamp;
 
 function addPanZoom(plot) {
   const over = plot.root.querySelector(".u-over");
@@ -296,9 +285,16 @@ export class ChartManager {
     this.container = container;
     this.charts = new Map();
     this.renderKind = "timeseries";
-    this.options = {timeAxis: "utc", clarkeView: "cycle", nominalHz: 60};
-    this.selectedEpoch = null;
+    this.options = {timeAxis: "utc", clarkeView: "selection"};
+    this.selection = null;
+    this.selectionBounds = null;
+    this.selectionTimes = [];
+    this.selectionStep = null;
+    this.selectionTails = new Map();
+    this.selectionPoint = null;
     this.selectionLocked = false;
+    this.activeCursor = 0;
+    this.visibleWindow = null;
     this.lastPayload = null;
     this.onSelection = null;
     this.selectionFrame = 0;
@@ -306,18 +302,40 @@ export class ChartManager {
 
   unlockSelection() {
     this.selectionLocked = false;
-    this.onSelection?.(this.selectedEpoch, false);
+    this._selectionChanged();
+  }
+
+  setSelectionLocked(locked) {
+    this.selectionLocked = Boolean(locked && this.selection);
+    this._selectionChanged();
   }
 
   updateView(options) {
     if (this.lastPayload) this.render(this.lastPayload, options);
   }
 
-  _setSelection(epoch, lock = false) {
-    if (!Number.isFinite(epoch) || (this.selectionLocked && !lock)) return;
-    this.selectedEpoch = epoch;
-    if (lock) this.selectionLocked = true;
-    this.onSelection?.(epoch, this.selectionLocked);
+  selectCycles(cycles) {
+    const bounds = this.selectionBounds;
+    if (!bounds) return;
+    const visible = this.visibleWindow ? [Math.max(bounds[0], this.visibleWindow[0]), Math.min(bounds[1], this.visibleWindow[1])] : bounds;
+    this.selection = quickInterval(visible[1] > visible[0] ? visible : bounds, this.selection?.[1], cycles);
+    this._selectionChanged();
+  }
+
+  selectionInfo() {
+    if (!this.selection || !this.selectionBounds) return null;
+    const [start, end] = this.selection;
+    return {
+      start, end, point: this.selectionPoint,
+      startTail: this.selectionTails.get(start) ?? null, endTail: this.selectionTails.get(end) ?? null,
+      startNs: nsString(start, this.selectionTails.get(start) ?? 0),
+      endNs: nsString(end, this.selectionTails.get(end) ?? 0),
+      ...intervalQuality(this.selectionTimes, this.selection, this.selectionStep),
+    };
+  }
+
+  _selectionChanged() {
+    this.onSelection?.(this.selectionInfo(), this.selectionLocked);
     if (!this.selectionFrame) {
       this.selectionFrame = requestAnimationFrame(() => {
         this.selectionFrame = 0;
@@ -327,6 +345,36 @@ export class ChartManager {
         }
       });
     }
+  }
+
+  _setCursor(epoch) {
+    if (!this.selection || this.selectionLocked || !Number.isFinite(epoch)) return;
+    if (this.activeCursor === 0 && epoch < this.selection[1]) this.selection[0] = epoch;
+    if (this.activeCursor === 1 && epoch > this.selection[0]) this.selection[1] = epoch;
+    this._selectionChanged();
+  }
+
+  _setSelectionData(payload, exact) {
+    const references = exact ? payload.series.filter(s => s.field !== "latency_ms" && s.epoch_us.length) : [];
+    const reference = references.reduce((best, item) => pickLongerSeries(best, item), null);
+    if (!reference) {
+      this.selectionBounds = null;
+      this.selectionTimes = [];
+      this.selectionTails.clear();
+      this._selectionChanged();
+      return;
+    }
+    const point = normalizeMeasurePoint(reference);
+    const changingPoint = this.selectionPoint !== point;
+    this.selectionPoint = point;
+    this.selectionTimes = reference.epoch_us;
+    this.selectionStep = medianStep(this.selectionTimes);
+    this.selectionTails = new Map(this.selectionTimes.map((ns, i) => [ns, reference.epoch_sub_us_ns?.[i] ?? 0]));
+    this.selectionBounds = [this.selectionTimes[0], this.selectionTimes.at(-1) + Math.max(1, this.selectionStep || 1)];
+    this.visibleWindow = null;
+    if (changingPoint) this.selectionLocked = false;
+    if (!this.selectionLocked || !this.selection) this.selection = quickInterval(this.selectionBounds, null, 12);
+    this._selectionChanged();
   }
 
   _dispose(chart) {
@@ -590,7 +638,7 @@ export class ChartManager {
           const meta = document.createElement("div"); meta.className = "chart-meta plane-meta";
           const canvas = document.createElement("canvas"); canvas.className = "clarke-canvas";
           const legend = document.createElement("p"); legend.className = "plane-legend";
-          legend.textContent = "Verde: inicio · Naranja: final · Rojo: muestra mas cercana al cursor. Sin cierre artificial de la trayectoria.";
+          legend.textContent = "Verde: primera muestra \u00b7 Naranja: \u00faltima muestra.";
           card.append(title, meta, canvas, legend);
           this.container.appendChild(card);
           chart = {card, plane: true, points: [], meta, canvas};
@@ -601,6 +649,8 @@ export class ChartManager {
           this.charts.set(key, chart);
         }
         chart.points = points;
+        chart.step = medianStep(points.map(p => p.t));
+        chart.unit = bucket[ax].unit || "unidad de origen";
         chart.refresh();
       }
     }
@@ -608,29 +658,16 @@ export class ChartManager {
 
   _drawPlane(chart, ax, by) {
     const {canvas, points, meta} = chart;
-    const hz = Math.max(1, Math.min(1000, Number(this.options.nominalHz) || 60));
-    const period = 1e6 / hz;
     const all = this.options.clarkeView === "all";
-    const cursor = this.selectedEpoch ?? points.at(-1)?.t;
-    // Center a nominal period on the cursor. At the edges shift the window
-    // inside the available interval instead of silently showing half a cycle.
-    const origin = points[0]?.t ?? 0;
-    let start = cursor - origin - period/2;
-    if (points.length && Number.isFinite(cursor)) {
-      start = Math.max(0, Math.min(start, Math.round(points.at(-1).t - origin + 1e6/4800) - period));
-    }
-    const end = Math.round(start + period);
-    start = Math.round(start);
-    const visible = all ? points : points.filter(p => p.t-origin >= start && p.t-origin < end);
-    const expected = Math.round(4800 / hz);
-    let gaps = 0;
-    for (let i=1; i<visible.length; i++) if (visible[i].t-visible[i-1].t > 1.5e6/4800) gaps++;
-    const span = visible.length > 1 ? (visible.at(-1).t-visible[0].t)/1000 : 0;
-    const scope = all ? "Intervalo completo" : `Periodo nominal ${hz} Hz (${(period/1000).toFixed(3)} ms)`;
-    meta.textContent = `${scope} | ${visible.length} pares${all ? "" : ` / ~${expected} esperados a 4800 Hz`} | span ${span.toFixed(3)} ms | saltos: ${gaps}` +
-      (visible.length ? ` | ${fmtEpochUs(visible[0].t)} a ${fmtEpochUs(visible.at(-1).t)}` : " | Sin pares simultaneos");
+    const interval = all ? (this.visibleWindow || this.selectionBounds) : this.selection;
+    const visible = interval ? points.filter(p => interval[0] <= p.t && p.t < interval[1]) : [];
+    const threshold = chart.step ? chart.step * 1.5 : Infinity;
+    const gaps = visible.filter((p, i) => i > 0 && p.t - visible[i-1].t > threshold).length;
+    const scope = all ? "Intervalo visible" : "Intervalo A–B";
+    meta.textContent = `${scope} · ${visible.length} pares · saltos ${gaps} · escala 1:1 (${chart.unit})` +
+      (visible.length ? ` · ${fmtEpochUs(visible[0].t)} a ${fmtEpochUs(visible.at(-1).t)}` : " · Sin pares simultáneos");
     const rect = canvas.getBoundingClientRect();
-    const size = Math.max(240, Math.floor(Math.min(rect.width || 420, 520)));
+    const size = Math.max(140, Math.floor(Math.min(rect.width || 420, 520)));
     const dpr = window.devicePixelRatio || 1;
     if (canvas.width !== Math.round(size*dpr) || canvas.height !== Math.round(size*dpr)) {
       canvas.width = Math.round(size*dpr); canvas.height = Math.round(size*dpr);
@@ -638,7 +675,7 @@ export class ChartManager {
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0,0,size,size);
-    const pad=54, width=size-2*pad, center=size/2;
+    const pad=Math.min(54, Math.floor(size / 4)), width=size-2*pad, center=size/2;
     let bound=1e-9;
     for (const p of visible) bound=Math.max(bound, Math.abs(p.x),Math.abs(p.y));
     bound *= 1.1;
@@ -653,22 +690,18 @@ export class ChartManager {
       ctx.fillStyle="#475569";ctx.textAlign="center";ctx.fillText(v.toPrecision(3),x(v),size-pad+16);
       ctx.textAlign="right";ctx.fillText(v.toPrecision(3),pad-5,y(v)+4);
     }
-    ctx.fillStyle="#17212b";ctx.textAlign="center";ctx.fillText(ax,center,size-8);ctx.fillText(by,center,18);
+    ctx.fillStyle="#17212b";ctx.textAlign="center";ctx.fillText(`α (${chart.unit})`,center,size-8);ctx.fillText(`β (${chart.unit})`,center,18);
     if (visible.length < 2) {ctx.fillText("Datos insuficientes",center,center-12);return;}
     ctx.strokeStyle="#0b6aa2";ctx.lineWidth=1.3;ctx.beginPath();
     for (let i=0;i<visible.length;i++) {
       const p=visible[i];
-      if (i===0 || p.t-visible[i-1].t > 1.5e6/4800) ctx.moveTo(x(p.x),y(p.y));
+      if (i===0 || p.t-visible[i-1].t > threshold) ctx.moveTo(x(p.x),y(p.y));
       else ctx.lineTo(x(p.x),y(p.y));
     }
     ctx.stroke();
     const dot=(p,color,r)=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(x(p.x),y(p.y),r,0,2*Math.PI);ctx.fill();};
     dot(visible[0],"#0f766e",4);dot(visible.at(-1),"#d97706",4);
-    if (Number.isFinite(cursor) && cursor >= visible[0].t - 1e6/4800 && cursor <= visible.at(-1).t + 1e6/4800) {
-      let nearest=visible[0];
-      for (const p of visible) if (Math.abs(p.t-cursor)<Math.abs(nearest.t-cursor)) nearest=p;
-      if (Math.abs(nearest.t-cursor) <= 1.5e6/4800) dot(nearest,"#b91c1c",4);
-    }
+
   }
 
   render(payload, options = {}) {
@@ -678,21 +711,12 @@ export class ChartManager {
     }
 
     const measurementName = String(payload.measurement || "").trim();
-    if (this.lastPayload?.measurement !== measurementName) {
-      this.selectedEpoch = null;
-      this.selectionLocked = false;
-    }
     const samePayload = this.lastPayload === payload;
     this.lastPayload = payload;
     this.options = {...this.options, ...options};
     const exact = Boolean(payload.aggregate?.waveform_exact);
     const origin = payload.window?.origin_epoch_us ?? null;
-    if (measurementName === "ClarkeMeasurements" && !this.selectionLocked && !samePayload) {
-      let latest = -Infinity;
-      for (const series of payload.series) if (series.epoch_us.length) latest = Math.max(latest, series.epoch_us.at(-1));
-      this.selectedEpoch = Number.isFinite(latest) ? latest : null;
-      this.onSelection?.(this.selectedEpoch, false);
-    }
+    if (!samePayload) this._setSelectionData(payload, exact);
     const lowerMeasurement = measurementName.toLowerCase();
     const isHarmonic = lowerMeasurement === "harmonicestimation" || lowerMeasurement === "harmonics";
 
@@ -729,7 +753,9 @@ export class ChartManager {
         existing.alignedEpoch = aligned.epoch;
         existing.plot.__epoch = aligned.epoch;
         existing.plot.__origin = aligned.origin;
+        existing.plot.__updatingData = true;
         existing.plot.setData(aligned.data);
+        existing.plot.__updatingData = false;
         continue;
       }
 
@@ -807,7 +833,7 @@ export class ChartManager {
       );
 
       const opts = {
-        width: Math.max(580, card.clientWidth - 24),
+        width: Math.max(180, card.clientWidth - 24),
         height: chartHeight,
         series: baseSeries,
         scales: {
@@ -818,11 +844,11 @@ export class ChartManager {
         axes: [
           {
             space: 125,
-            label: this.options.timeAxis === "utc" ? "Timestamp UTC" : `Tiempo relativo (${this.options.timeAxis})`,
+            label: this.options.timeAxis === "utc" ? "Hora de Colombia" : `Tiempo relativo (${this.options.timeAxis})`,
             values: (u, splits) => splits.map(v => {
               if (this.options.timeAxis === "utc") {
-                const ts = fmtEpochUs(Math.round((u.__origin ?? aligned.origin) + v));
-                return ts.slice(11, splits.length > 1 && Math.abs(splits[1]-splits[0]) < 1000 ? 26 : 23);
+                const ts = fmtEpochUs(Math.round((u.__origin ?? aligned.origin) + v), null, true);
+                return ts.slice(0, splits.length > 1 && Math.abs(splits[1]-splits[0]) < 1000 ? 15 : 12);
               }
               return (v / (this.options.timeAxis === "s" ? 1e6 : 1e3)).toFixed(3).replace(/\.?(0+)$/, "");
             }),
@@ -836,21 +862,36 @@ export class ChartManager {
         },
         hooks: {
           draw: [(u) => {
-            if (measurementName !== "ClarkeMeasurements" || !exact || this.selectedEpoch == null || u.__origin == null) return;
-            const rel = this.selectedEpoch - u.__origin;
-            if (rel < u.scales.x.min || rel > u.scales.x.max) return;
-            const x = u.valToPos(rel, "x", true), b = u.bbox;
+            if (!exact || !this.selection || u.__origin == null) return;
+            const {left, top, width, height} = u.bbox;
+            const pixels = this.selection.map((epoch, index) => {
+              let value = epoch - u.__origin;
+              const last = u.scales.x.max;
+              if (index === 1 && last >= u.data[0].at(-1) && value > last && value - last <= (this.selectionStep || 1)) value = last;
+              return u.valToPos(value, "x", true);
+            });
+            const start = Math.max(left, pixels[0]), end = Math.min(left + width, pixels[1]);
             u.ctx.save();
-            if (this.options.clarkeView === "cycle") {
-              const half = 5e5 / Math.max(1, Math.min(1000, Number(this.options.nominalHz) || 60));
-              const first = u.data[0][0], last = u.data[0].at(-1);
-              const left = Math.max(first, Math.min(rel-half, last-2*half+1e6/4800));
-              const a = Math.max(b.left, u.valToPos(left, "x", true));
-              const z = Math.min(b.left+b.width, u.valToPos(left+2*half, "x", true));
-              if (z > a) {u.ctx.fillStyle="rgba(11,106,162,0.10)";u.ctx.fillRect(a,b.top,z-a,b.height);}
+            if (end > start) {
+              u.ctx.fillStyle = "rgba(11,106,162,0.10)";
+              u.ctx.fillRect(start, top, end - start, height);
             }
-            u.ctx.strokeStyle="#b91c1c";u.ctx.lineWidth=1.4*(window.devicePixelRatio||1);
-            u.ctx.beginPath();u.ctx.moveTo(x,b.top);u.ctx.lineTo(x,b.top+b.height);u.ctx.stroke();u.ctx.restore();
+            pixels.forEach((x, index) => {
+              if (x < left || x > left + width) return;
+              u.ctx.strokeStyle = index === 0 ? "#0b6aa2" : "#b45309";
+              u.ctx.lineWidth = 1.5 * (window.devicePixelRatio || 1);
+              u.ctx.beginPath(); u.ctx.moveTo(x, top); u.ctx.lineTo(x, top + height); u.ctx.stroke();
+              u.ctx.fillStyle = u.ctx.strokeStyle;
+              u.ctx.font = `${Math.round(12 * (window.devicePixelRatio || 1))}px sans-serif`;
+              u.ctx.fillText(index === 0 ? "A" : "B", Math.min(x + 3, left + width - 12), top + 15);
+            });
+            u.ctx.restore();
+          }],
+          setScale: [(u, key) => {
+            if (exact && key === "x" && u.__origin != null && !u.__updatingData) {
+              this.visibleWindow = [Math.round(u.__origin + u.scales.x.min), Math.round(u.__origin + u.scales.x.max + 1)];
+              for (const chart of this.charts.values()) if (chart.plane && this.options.clarkeView === "all") chart.refresh();
+            }
           }],
           setCursor: [
             (u) => {
@@ -863,8 +904,8 @@ export class ChartManager {
               if (epochUs == null) return;
               const relUs = u.data[0][idx];
               const summary = formatCursorSummary(u, idx);
-              tooltip.textContent = `${fmtEpochUs(epochUs)} | t_rel=${(relUs/1000).toFixed(3)} ms${summary ? ` | ${summary}` : " | Sin muestra en este instante"}`;
-              if (measurementName === "ClarkeMeasurements" && exact && summary) this._setSelection(epochUs);
+              tooltip.textContent = `${fmtEpochUs(epochUs, this.selectionTails.get(epochUs) ?? null)} | t_rel=${(relUs/1000).toFixed(3)} ms${summary ? ` | ${summary}` : " | Sin muestra en este instante"}`;
+
             },
           ],
         },
@@ -874,11 +915,11 @@ export class ChartManager {
       plot.__epoch = aligned.epoch;
       plot.__origin = aligned.origin;
       addPanZoom(plot);
-      if (measurementName === "ClarkeMeasurements" && exact) {
+      if (exact) {
         plot.root.querySelector(".u-over")?.addEventListener("click", event => {
           if (event.shiftKey || plot.cursor.idx == null) return;
           const idx = plot.cursor.idx;
-          if (plot.data.slice(1).some(arr => arr[idx] != null)) this._setSelection(plot.__epoch[idx], true);
+          if (plot.data.slice(1).some(arr => arr[idx] != null)) this._setCursor(plot.__epoch[idx]);
         });
       }
 
@@ -899,7 +940,7 @@ export class ChartManager {
       tallerBtn.addEventListener("click", () => {
         chartHeight = Math.min(620, chartHeight + 40);
         plot.setSize({
-          width: Math.max(580, card.clientWidth - 24),
+          width: Math.max(180, card.clientWidth - 24),
           height: chartHeight,
         });
       });
@@ -907,12 +948,18 @@ export class ChartManager {
       shorterBtn.addEventListener("click", () => {
         chartHeight = Math.max(200, chartHeight - 40);
         plot.setSize({
-          width: Math.max(580, card.clientWidth - 24),
+          width: Math.max(180, card.clientWidth - 24),
           height: chartHeight,
         });
       });
 
+      const resize = new ResizeObserver(() => {
+        const width = Math.max(180, card.clientWidth - 24);
+        if (width !== plot.width) plot.setSize({ width, height: chartHeight });
+      });
+      resize.observe(card);
       this.charts.set(groupName, {
+        dispose: () => resize.disconnect(),
         plot,
         card,
         alignedEpoch: aligned.epoch,

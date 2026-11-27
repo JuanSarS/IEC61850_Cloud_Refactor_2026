@@ -1,46 +1,38 @@
 export class ApiClient {
-  constructor(getBaseUrlFn) {
-    this.getBaseUrl = getBaseUrlFn;
-    this.queryAbortController = null;
+  constructor(getBaseUrl) {
+    this.getBaseUrl = getBaseUrl;
   }
 
-  async getSchema(forceRefresh = false) {
-    const base = this.getBaseUrl();
-    const url = new URL(`${base}/api/v1/meta/schema`);
-    if (forceRefresh) {
-      url.searchParams.set("refresh", "true");
+  async request(path, payload) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 22000);
+    try {
+      const response = await fetch(`${this.getBaseUrl()}${path}`, {
+        ...(payload ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)} : {}),
+        signal: controller.signal,
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.detail || body?.error || `HTTP ${response.status}`);
+      if (!body) throw new Error("La API devolvió una respuesta vacía o inválida.");
+      return body;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("La consulta agotó el plazo.");
+      if (error instanceof TypeError) throw new Error("No se pudo conectar con la API.");
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    const response = await fetch(url.toString());
-    if (!response.ok) {
-      throw new Error(`Schema request failed: ${response.status}`);
-    }
-    return response.json();
   }
 
-  async querySeries(payload) {
-    const base = this.getBaseUrl();
-    const url = `${base}/api/v1/series/query`;
+  getSchema(forceRefresh = false) {
+    return this.request(`/api/v1/meta/schema${forceRefresh ? "?refresh=true" : ""}`);
+  }
 
-    if (this.queryAbortController) {
-      this.queryAbortController.abort();
-    }
+  querySeries(payload) {
+    return this.request("/api/v1/series/query", payload);
+  }
 
-    this.queryAbortController = new AbortController();
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: this.queryAbortController.signal,
-    });
-
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      const detail = body.detail || body.error || `HTTP ${response.status}`;
-      throw new Error(`Series query failed: ${detail}`);
-    }
-
-    return response.json();
+  queryHarmonics(mode, payload) {
+    return this.request(`/api/v1/harmonics/${mode}`, payload);
   }
 }

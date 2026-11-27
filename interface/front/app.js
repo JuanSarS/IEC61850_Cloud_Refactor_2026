@@ -1,5 +1,7 @@
-import { ApiClient } from "./api.js?v=20261126-waveform-v3";
-import { ChartManager } from "./chart_manager.js?v=20261126-waveform-v3";
+import { ApiClient } from "./api.js?v=20261127-analysis";
+import { ChartManager } from "./chart_manager.js?v=20261127-analysis";
+
+import { bogotaInput, bogotaTimestamp } from "./selection.js";
 
 const STORAGE_KEY = "cws_ts_viewer_state_v3";
 
@@ -29,9 +31,7 @@ const refs = {
   charts: document.getElementById("charts"),
   timeAxis: document.getElementById("timeAxis"),
   clarkeView: document.getElementById("clarkeView"),
-  nominalHz: document.getElementById("nominalHz"),
   clarkeViewWrap: document.getElementById("clarkeViewWrap"),
-  nominalHzWrap: document.getElementById("nominalHzWrap"),
   waveformNotice: document.getElementById("waveformNotice"),
   selectionBar: document.getElementById("selectionBar"),
   selectionText: document.getElementById("selectionText"),
@@ -43,20 +43,37 @@ const chartManager = new ChartManager(refs.charts);
 if (location.protocol === "http:" || location.protocol === "https:") {
   refs.apiBase.value = location.origin;
 }
-chartManager.onSelection = (epoch, locked) => {
-  refs.selectionText.textContent = epoch == null ? "Mueva el cursor sobre una grafica temporal." :
-    `${locked ? "Cursor fijo" : "Cursor"}: ${new Date(Math.floor(epoch / 1000)).toISOString().slice(0,-1)}${String(epoch % 1000).padStart(3,"0")}Z`;
-  if (locked && refs.autoRefresh.value !== "off") {
-    refs.autoRefresh.value = "off";
-    setupAutoRefresh();
-    saveState();
+chartManager.onSelection = (selection, locked) => {
+  refs.unlockCursor.textContent = locked ? "Liberar intervalo" : "Fijar intervalo";
+  refs.unlockCursor.setAttribute("aria-pressed", String(locked));
+  refs.unlockCursor.disabled = !selection;
+  document.querySelectorAll("[data-cycles]").forEach(button => { button.disabled = !selection; });
+  if (!selection) {
+    refs.selectionText.textContent = "Consulta una serie Raw para fijar A y B.";
+    return;
   }
+  const duration = (selection.end - selection.start) / 1000;
+  const quality = selection.coverage == null ? "cadencia sin estimar" :
+    `${(selection.coverage * 100).toFixed(1)}% de cobertura estimada · ${selection.gaps} saltos`;
+  refs.selectionText.textContent = `A ${bogotaTimestamp(selection.start, selection.startTail)} · ` +
+    `B ${bogotaTimestamp(selection.end, selection.endTail)} (Colombia) · ` +
+    `Δ ${duration.toFixed(3)} ms · ${selection.selected.length} muestras ${selection.point || ""} · ` +
+    `${selection.cycles.toFixed(2)} ciclos a 60 Hz · ${quality}`;
 };
 const api = new ApiClient(() => refs.apiBase.value.trim().replace(/\/$/, ""));
 
 let schemaCache = null;
 let refreshTimer = null;
 let queryInProgress = false;
+let schemaInProgress = false;
+let currentView = "wave";
+let nextStoredRefresh = 0;
+const harmonicResults = {calculated: null, stored: null};
+const analysis = Object.fromEntries([
+  "harmonicPanel", "harmonicPoint", "harmonicSignal", "harmonicPhase", "storedScope", "storedScopeWrap",
+  "historyWrap", "harmonicHistory", "harmonicScale", "harmonicRun", "hideFundamental", "harmonicResult",
+  "harmonicStatus", "activeCursor", "controls",
+].map(id => [id, document.getElementById(id)]));
 
 function saveState() {
   const state = {
@@ -70,7 +87,6 @@ function saveState() {
     harmonicMode: refs.harmonicMode.value,
     timeAxis: refs.timeAxis.value,
     clarkeView: refs.clarkeView.value,
-    nominalHz: refs.nominalHz.value,
     every: refs.every.value,
     maxPoints: refs.maxPoints.value,
     autoRefresh: refs.autoRefresh.value,
@@ -108,10 +124,8 @@ function toggleHarmonicControls() {
   refs.harmonicModeWrap.hidden = !visible;
   const clarke = current === "ClarkeMeasurements";
   refs.clarkeViewWrap.hidden = !clarke;
-  refs.nominalHzWrap.hidden = !clarke;
-  refs.selectionBar.hidden = !clarke;
   refs.waveformNotice.textContent = ["Measurements", "ClarkeMeasurements"].includes(current) ?
-    "Raw conserva las muestras devueltas por InfluxDB. Para inspeccionar 60 Hz use 100–200 ms. Los tiempos de replay COMTRADE son sinteticos; no certifican GNSS/PTP." : "";
+    "Raw conserva las muestras almacenadas. Selecciona A o B y haz clic sobre una gr\u00e1fica." : "";
 }
 
 function populateMeasurementSelect(schema) {
@@ -230,13 +244,6 @@ function getTagFilterValues() {
   return values;
 }
 
-function toIsoFromLocal(localValue) {
-  if (!localValue) return null;
-  const dt = new Date(localValue + "Z");
-  if (Number.isNaN(dt.getTime())) return null;
-  return dt.toISOString();
-}
-
 function buildPayload() {
   const filters = getTagFilterValues();
   if (refs.measurePoint.value) {
@@ -247,8 +254,8 @@ function buildPayload() {
   let stop = "now()";
 
   if (refs.presetRange.value === "custom") {
-    const isoStart = toIsoFromLocal(refs.startTime.value);
-    const isoStop = toIsoFromLocal(refs.stopTime.value);
+    const isoStart = bogotaInput(refs.startTime.value);
+    const isoStop = bogotaInput(refs.stopTime.value);
     if (!isoStart || !isoStop) {
       throw new Error("Debes definir inicio y fin validos para rango custom");
     }
@@ -276,14 +283,14 @@ function buildPayload() {
 
 function renderStats(result) {
   const chips = [
-    `measurement: ${result.measurement}`,
-    `series: ${result.series_count}`,
-    `points: ${result.points}`,
+    `Medici\u00f3n ${result.measurement}`,
+    `Series ${result.series_count}`,
+    `Puntos ${result.points}`,
     `modo: ${result.aggregate.waveform_exact ? "RAW sin reduccion" : (result.aggregate.applied ? "RESUMEN agregado" : "series")}`,
     `reduccion: ${result.aggregate.decimated ? "SI" : "no"}`,
     `every: ${result.aggregate.every || "raw"}`,
-    `query_ms: ${result.stats.query_ms}`,
-    `resp_kb: ${result.stats.response_kb}`,
+    `Consulta ${result.stats.query_ms} ms`,
+    `Respuesta ${result.stats.response_kb} kB`,
   ];
 
   const cadence = result.series.map(s => s.cadence).filter(Boolean);
@@ -300,44 +307,201 @@ function renderStats(result) {
 
 function viewOptions() {
   return { harmonicMode: refs.harmonicMode.value, timeAxis: refs.timeAxis.value,
-    clarkeView: refs.clarkeView.value, nominalHz: Number(refs.nominalHz.value) || 60 };
+    clarkeView: refs.clarkeView.value };
 }
 
 async function loadAndRender(automatic = false) {
-  if (queryInProgress) return;
+  if (queryInProgress || schemaInProgress || currentView !== "wave" ||
+      (automatic && (chartManager.selectionLocked || document.hidden))) return;
   queryInProgress = true;
+  refs.loadNow.disabled = true;
   try {
     const payload = buildPayload();
-    setStatus("Consultando Influx...");
+    const identity = JSON.stringify(payload);
+    setStatus("Consultando InfluxDB…");
     const result = await api.querySeries(payload);
-    if (automatic && chartManager.selectionLocked) return;
+    if (currentView !== "wave" || (automatic && chartManager.selectionLocked) ||
+        JSON.stringify(buildPayload()) !== identity) return;
     chartManager.render(result, viewOptions());
     renderStats(result);
-    setStatus(`OK - ${result.series_count} series, ${result.points} puntos${result.aggregate.applied ? " | RESUMEN, no forma de onda original" : ""}`);
+    setStatus(result.points === 0 ? "Sin datos en el intervalo." :
+      `${result.series_count} series · ${result.points} puntos${result.aggregate.applied ? " · Resumen agregado" : ""}`);
     saveState();
-  } finally { queryInProgress = false; }
+  } finally {
+    queryInProgress = false;
+    refs.loadNow.disabled = false;
+  }
 }
 
 function setupAutoRefresh() {
-  if (refreshTimer) {
-    clearInterval(refreshTimer);
-    refreshTimer = null;
-  }
-
-  if (refs.autoRefresh.value !== "on") return;
-
-  const refreshMs = Math.max(200, Number(refs.refreshMs.value || 1000));
+  clearInterval(refreshTimer);
+  const interval = Math.min(30000, Math.max(1000, Number(refs.refreshMs.value || 2000)));
   refreshTimer = setInterval(() => {
-    loadAndRender(true).catch((err) => {
-      setStatus(err.message, true);
-    });
-  }, refreshMs);
+    if (document.hidden || refs.autoRefresh.value !== "on") return;
+    if (currentView === "stored" && analysis.storedScope.value === "latest" && Date.now() >= nextStoredRefresh) {
+      runHarmonics().catch(error => harmonicStatus(error.message, true));
+    } else if (currentView === "wave") {
+      loadAndRender(true).catch(error => setStatus(error.message, true));
+    }
+  }, interval);
+}
+
+function harmonicStatus(message, error = false) {
+  analysis.harmonicStatus.textContent = message;
+  analysis.harmonicStatus.classList.toggle("quality-invalid", error);
+}
+
+function setHarmonicPoints(schema) {
+  const picked = analysis.harmonicPoint.value;
+  const points = schema.measurements.Measurements?.discovered_tag_values?.MeasurePoint || [];
+  analysis.harmonicPoint.replaceChildren(new Option("Selecciona un punto", ""), ...points.map(p => new Option(p, p)));
+  if (Array.from(analysis.harmonicPoint.options).some(option => option.value === picked)) analysis.harmonicPoint.value = picked;
+}
+
+function formatNs(ns) {
+  const exact = BigInt(ns);
+  return bogotaTimestamp(Number(exact / 1000n), Number(exact % 1000n));
+}
+
+function renderSpectrum() {
+  const host = analysis.harmonicResult;
+  host.replaceChildren();
+  const result = harmonicResults[currentView];
+  if (!result || result.measure_point !== analysis.harmonicPoint.value) return;
+  const window = result.window;
+  const channel = result.channels.find(c => c.signal === analysis.harmonicSignal.value && c.phase === analysis.harmonicPhase.value);
+  if (!channel) return;
+  const details = document.createElement("div");
+  details.className = `chart-meta quality-${window.quality}`;
+  const qualityLabel = {valid: "válida", degraded: "degradada", invalid: "inválida"}[window.quality];
+  const age = currentView === "stored" ? (Date.now() - Number(BigInt(window.end_ns) / 1000000n)) / 1000 : null;
+  const labels = [
+    `${result.measure_point} · ${channel.signal === "voltages" ? "Tensión" : "Corriente"} ${channel.phase}`,
+    `A ${formatNs(window.start_ns)} · B ${formatNs(window.end_ns)} (Colombia)`,
+    `THD ${channel.thd_percent == null ? "—" : channel.thd_percent.toFixed(3) + "%"} · ` +
+      `f₀ nominal ${window.f0_hz ?? 60} Hz · observada ${window.observed_f0_hz?.toFixed(3) ?? "—"} Hz`,
+    `Muestras ${window.received_samples ?? "—"} recibidas / ${window.expected_samples ?? "—"} esperadas · ` +
+      `fₛ ${window.sampling_hz?.toFixed(2) ?? "—"} Hz · cobertura ${window.coverage == null ? "—" : (100 * window.coverage).toFixed(1) + "%"}`,
+    `Calidad ${qualityLabel} · ${window.method}${window.quality_reasons?.length ? " · " + window.quality_reasons.join(", ") : ""}`,
+  ];
+  if (age !== null) labels.push(`Antigüedad del espectro ${age.toFixed(1)} s`);
+  details.append(...labels.map(text => Object.assign(document.createElement("div"), {textContent: text})));
+  host.append(details);
+  const percent = analysis.harmonicScale.value === "percent";
+  const unit = percent ? "%" : channel.unit || "unidad de origen";
+  const rows = channel.orders.filter(row => (!analysis.hideFundamental.checked || row[0] !== 1) &&
+    Number.isFinite(row[percent ? 3 : 1]));
+  if (!rows.length) return;
+  const frame = document.createElement("div");
+  frame.className = "harmonic-bars";
+  const bars = document.createElement("div");
+  bars.className = "harmonic-axis";
+  bars.setAttribute("role", "img");
+  bars.setAttribute("aria-label", `Espectro ${percent ? "porcentual" : "RMS"} de ${channel.phase}, ${unit}`);
+  const maximum = Math.max(1e-12, ...rows.map(row => row[percent ? 3 : 1]));
+  for (const row of rows) {
+    const [order, rms, phase, ratio] = row;
+    const value = percent ? ratio : rms;
+    const col = document.createElement("div");
+    col.className = "harmonic-col";
+    col.title = `H${order} · RMS ${rms.toPrecision(5)} ${channel.unit || "unidad de origen"} · ` +
+      `${ratio?.toFixed(2) ?? "—"}% · fase ${phase?.toFixed(1) ?? "—"}°`;
+    const track = document.createElement("div");
+    track.className = "harmonic-col-track";
+    const fill = document.createElement("div");
+    fill.className = "harmonic-col-fill";
+    fill.style.cssText = `height:${100 * value / maximum}%;background:#0b6aa2`;
+    track.append(fill);
+    col.append(Object.assign(document.createElement("span"), {className: "harmonic-col-value", textContent: value.toPrecision(3)}),
+      track, Object.assign(document.createElement("span"), {className: "harmonic-col-order", textContent: `H${order}`}));
+    bars.append(col);
+  }
+  frame.append(bars);
+  host.append(frame);
+}
+
+async function runHarmonics() {
+  const view = currentView;
+  const mp = analysis.harmonicPoint.value;
+  const scope = analysis.storedScope.value;
+  const selection = chartManager.selectionInfo();
+  if (view === "wave" || queryInProgress || schemaInProgress) return;
+  if (!mp) { harmonicStatus("Selecciona un MeasurePoint."); return; }
+  const payload = {measure_point: mp};
+  if (view === "stored") payload.scope = scope;
+  if (view === "calculated" || scope === "selection") {
+    if (!selection || selection.point !== mp) {
+      harmonicStatus("Selecciona A–B en una serie Raw del mismo MeasurePoint.", true);
+      return;
+    }
+    Object.assign(payload, {start_ns: selection.startNs, end_ns: selection.endNs});
+  } else if (scope === "historical") {
+    payload.timestamp_ns = bogotaInput(analysis.harmonicHistory.value);
+    if (!payload.timestamp_ns) { harmonicStatus("Ingresa una fecha y hora de Colombia.", true); return; }
+  }
+  queryInProgress = true;
+  analysis.harmonicRun.disabled = true;
+  nextStoredRefresh = Date.now() + 5000;
+  harmonicStatus("Consultando…");
+  try {
+    const result = await api.queryHarmonics(view === "calculated" ? "calculate" : "stored", payload);
+    if (currentView !== view || analysis.harmonicPoint.value !== mp ||
+        (view === "stored" && scope !== analysis.storedScope.value)) return;
+    if (result.status === "ok") {
+      harmonicResults[view] = result;
+      harmonicStatus(view === "stored" ? "Espectro recuperado." : "Cálculo completado.");
+    } else {
+      const previous = harmonicResults[view];
+      const keep = view === "stored" && scope === "latest" && previous?.measure_point === mp;
+      if (!keep) harmonicResults[view] = null;
+      harmonicStatus(keep ? "Sin espectro completo nuevo. Se conserva el último." : "Sin muestras o espectros en el intervalo.");
+    }
+    renderSpectrum();
+  } catch (error) {
+    if (currentView === view && analysis.harmonicPoint.value === mp) renderSpectrum();
+    throw error;
+  } finally {
+    queryInProgress = false;
+    analysis.harmonicRun.disabled = false;
+  }
+}
+
+function changeView(view) {
+  currentView = view;
+  document.querySelectorAll("[data-view]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.view === view)));
+  analysis.controls.hidden = view !== "wave";
+  refs.queryStats.hidden = view !== "wave";
+  refs.charts.hidden = view !== "wave";
+  analysis.harmonicPanel.hidden = view === "wave";
+  analysis.storedScopeWrap.hidden = view !== "stored";
+  analysis.historyWrap.hidden = view !== "stored" || analysis.storedScope.value !== "historical";
+  analysis.harmonicRun.textContent = view === "stored" ? "Consultar espectro" : "Calcular A–B";
+  if (view === "wave") {
+    chartManager.updateView(viewOptions());
+    return;
+  }
+  const point = chartManager.selectionInfo()?.point;
+  if (!analysis.harmonicPoint.value && point) analysis.harmonicPoint.value = point;
+  harmonicStatus(view === "calculated" ? "El cálculo usa la selección A–B." : "");
+  renderSpectrum();
+  if (view === "stored" && analysis.storedScope.value === "latest") runHarmonics().catch(error => harmonicStatus(error.message, true));
 }
 
 async function loadSchema(forceRefresh = false) {
-  setStatus("Cargando metadata...");
-  const schema = await api.getSchema(forceRefresh);
+  if (schemaInProgress || queryInProgress) return;
+  schemaInProgress = true;
+  refs.refreshSchema.disabled = true;
+  setStatus("Cargando metadata…");
+  let schema;
+  try {
+    schema = await api.getSchema(forceRefresh);
+  } finally {
+    refs.refreshSchema.disabled = false;
+    schemaInProgress = false;
+  }
   schemaCache = schema;
+  setHarmonicPoints(schema);
 
   const saved = loadState();
   populateMeasurementSelect(schema);
@@ -353,8 +517,7 @@ async function loadSchema(forceRefresh = false) {
   if (saved) {
     // Do not restore stale EC2 addresses from previous browser sessions.
     refs.timeAxis.value = saved.timeAxis || "utc";
-    refs.clarkeView.value = saved.clarkeView || "cycle";
-    refs.nominalHz.value = saved.nominalHz || "60";
+    refs.clarkeView.value = saved.clarkeView === "all" ? "all" : "selection";
     refs.presetRange.value = saved.presetRange || refs.presetRange.value;
     refs.startTime.value = saved.startTime || refs.startTime.value;
     refs.stopTime.value = saved.stopTime || refs.stopTime.value;
@@ -381,8 +544,16 @@ function selectFieldsByPredicate(predicate) {
 }
 
 function bindEvents() {
-  refs.unlockCursor.addEventListener("click", () => chartManager.unlockSelection());
-  [refs.timeAxis, refs.clarkeView, refs.nominalHz].forEach(el => el.addEventListener("change", () => {
+  refs.unlockCursor.addEventListener("click", () => chartManager.setSelectionLocked(!chartManager.selectionLocked));
+  analysis.activeCursor.addEventListener("change", () => { chartManager.activeCursor = Number(analysis.activeCursor.value); });
+  document.querySelectorAll("[data-cycles]").forEach(button => button.addEventListener("click", () =>
+    chartManager.selectCycles(button.dataset.cycles === "all" ? "all" : Number(button.dataset.cycles))));
+  document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", () => changeView(button.dataset.view)));
+  analysis.harmonicRun.addEventListener("click", () => runHarmonics().catch(error => harmonicStatus(error.message, true)));
+  [analysis.harmonicSignal, analysis.harmonicPhase, analysis.harmonicScale, analysis.hideFundamental]
+    .forEach(el => el.addEventListener("change", renderSpectrum));
+  [analysis.harmonicPoint, analysis.storedScope].forEach(el => el.addEventListener("change", () => changeView(currentView)));
+  [refs.timeAxis, refs.clarkeView].forEach(el => el.addEventListener("change", () => {
     saveState();
     chartManager.updateView(viewOptions());
   }));
@@ -468,8 +639,8 @@ function bindEvents() {
 async function boot() {
   bindEvents();
   await loadSchema(false);
-  await loadAndRender();
   setupAutoRefresh();
+  await loadAndRender();
 }
 
 boot().catch((err) => {

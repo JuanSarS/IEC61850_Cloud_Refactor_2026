@@ -2,8 +2,14 @@
 param([string]$Profile='opendss-deployer',[string]$Region='us-east-2',[string]$Stack='iec61850-lab-2026')
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'ensure-auth.ps1')
-$state=Join-Path $PSScriptRoot '.state.json'
-if(Test-Path $state){$s=Get-Content $state -Raw|ConvertFrom-Json;$Profile=$s.Profile;$Region=$s.Region;$Stack=$s.Stack}
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
+if (Test-Path $state) {
+    $saved = Get-Content $state -Raw | ConvertFrom-Json
+    if (-not $PSBoundParameters.ContainsKey('Profile')) { $Profile = $saved.Profile }
+    if (-not $PSBoundParameters.ContainsKey('Region')) { $Region = $saved.Region }
+    if (-not $PSBoundParameters.ContainsKey('Stack')) { $Stack = $saved.Stack }
+}
 Ensure-AwsSession -Profile $Profile -Region $Region
 $f=@('--profile',$Profile,'--region',$Region)
 $id=& aws @f cloudformation describe-stacks --stack-name $Stack --query "Stacks[0].Outputs[?OutputKey=='LokiInstanceId'].OutputValue | [0]" --output text

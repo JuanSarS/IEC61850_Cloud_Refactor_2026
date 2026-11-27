@@ -8,20 +8,35 @@ param(
   [string]$SubnetId = '',
   [string]$ProducerCidr = '',
   [string]$ViewerCidr = '',
-  [string]$StandardInstanceType = 't3.small',
+  [string]$StandardInstanceType = '',
   [string]$KafkaInstanceType = 'm7i-flex.large',
-  [string]$AiInstanceType = 't3.small'
+  [string]$InfluxInstanceType = '',
+  [string]$LokiInstanceType = '',
+  [string]$StorageInstanceType = '',
+  [string]$ClarkeInstanceType = '',
+  [string]$HarmonicsInstanceType = '',
+  [string]$InterfaceInstanceType = '',
+  [string]$AiInstanceType = 't3.small',
+  [ValidateRange(8,16384)][int]$KafkaDiskGiB = 80,
+  [ValidateRange(8,16384)][int]$InfluxDiskGiB = 100,
+  [ValidateRange(8,16384)][int]$LokiDiskGiB = 20,
+  [ValidateRange(8,16384)][int]$StorageDiskGiB = 20,
+  [ValidateRange(8,16384)][int]$ClarkeDiskGiB = 20,
+  [ValidateRange(8,16384)][int]$HarmonicsDiskGiB = 20,
+  [ValidateRange(8,16384)][int]$InterfaceDiskGiB = 20,
+  [ValidateRange(8,16384)][int]$AiDiskGiB = 30,
+  [ValidateRange(1,168)][int]$KafkaRetentionHours = 2,
+  [ValidateRange(1,16383)][int]$KafkaRetentionGiB = 24,
+  [switch]$PreflightOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$state = Join-Path $PSScriptRoot '.state.json'
-if (Test-Path $state) { throw "Existe un despliegue anterior o una creacion incompleta ($state). Revisa el estado y ejecuta .\deploy\destroy.ps1 antes de desplegar otra vez." }
+. (Join-Path $PSScriptRoot 'deployment-state.ps1')
+$state = Get-DeploymentStatePath
+if (-not $PreflightOnly -and (Test-Path $state)) { throw "Existe un despliegue anterior o una creacion incompleta ($state). Revisa el estado y ejecuta .\scripts\destroy.ps1 antes de desplegar otra vez." }
 . (Join-Path $PSScriptRoot 'ensure-auth.ps1')
 Ensure-AwsSession -Profile $Profile -Region $Region
-if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw 'Instala Python 3.11+ localmente para ejecutar package.py.' }
-& python --version
-if ($LASTEXITCODE -ne 0) { throw 'Python no se puede ejecutar. Comprueba el PATH de Windows.' }
 $script:AwsFlags = @('--profile', $Profile, '--region', $Region, '--no-cli-pager')
 function Invoke-Aws {
   param([Parameter(Mandatory=$true)][string[]]$Arguments)
@@ -43,6 +58,25 @@ if (-not $SubnetId) {
 if ([string]::IsNullOrWhiteSpace($SubnetId) -or $SubnetId -eq 'None') { throw 'Specify -SubnetId: no default subnet was found. It must be PUBLIC with an Internet Gateway route.' }
 $subnetVpc=(Invoke-Aws -Arguments @('ec2','describe-subnets','--subnet-ids',$SubnetId,'--query','Subnets[0].VpcId','--output','text') | Out-String).Trim()
 if ($subnetVpc -ne $VpcId) { throw "Subnet $SubnetId does not belong to VPC $VpcId" }
+if ($KafkaRetentionGiB -ge $KafkaDiskGiB) {
+  throw 'KafkaRetentionGiB debe ser menor que KafkaDiskGiB.'
+}
+$nodeTypes = [ordered]@{Kafka=$KafkaInstanceType; Influx=$InfluxInstanceType; Loki=$LokiInstanceType;
+    Storage=$StorageInstanceType; Clarke=$ClarkeInstanceType; Harmonics=$HarmonicsInstanceType; Interface=$InterfaceInstanceType}
+$defaultTypes = @{Influx='m7i-flex.large'; Loki='t3.small'; Storage='m7i-flex.large';
+    Clarke='m7i-flex.large'; Harmonics='c7i-flex.large'; Interface='m7i-flex.large'}
+foreach ($role in $defaultTypes.Keys) {
+  if (-not $nodeTypes[$role]) {
+    if ($StandardInstanceType) { $nodeTypes[$role] = $StandardInstanceType }
+    else { $nodeTypes[$role] = $defaultTypes[$role] }
+  }
+}
+. (Join-Path $PSScriptRoot 'capacity.ps1')
+Test-DeploymentCapacity -NodeTypes $nodeTypes -SubnetId $SubnetId
+if ($PreflightOnly) { return }
+if (-not (Get-Command python -ErrorAction SilentlyContinue)) { throw 'Instala Python 3.11+ localmente para ejecutar package.py.' }
+& python --version
+if ($LASTEXITCODE -ne 0) { throw 'Python no se puede ejecutar. Comprueba el PATH de Windows.' }
 if (-not $ProducerCidr) {
   $pub=([string](Invoke-RestMethod -Uri 'https://checkip.amazonaws.com' -TimeoutSec 12)).Trim()
   $ProducerCidr="$pub/32"
@@ -58,62 +92,26 @@ foreach ($cidr in @($ProducerCidr,$ViewerCidr)) {
   }
 }
 Write-Host "Restricting port 9093 to $ProducerCidr; port 8080 to $ViewerCidr"
-# New random local secrets, never reuse old credentials from user archives.
+# Generate the suffix for the private artifact bucket.
 function RandomHex([int]$n) {
   $a = New-Object 'byte[]' $n
   $rng=[System.Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($a) } finally { $rng.Dispose() }
   return [BitConverter]::ToString($a).Replace('-','').ToLowerInvariant()
 }
-$token=RandomHex 32; $dbpw=RandomHex 24; $lokiPass=RandomHex 24
-$config=Join-Path $Root 'config'
-$influxContent = @"
-DOCKER_INFLUXDB_INIT_MODE=setup
-DOCKER_INFLUXDB_INIT_USERNAME=admin
-DOCKER_INFLUXDB_INIT_PASSWORD=$dbpw
-DOCKER_INFLUXDB_INIT_ORG=research
-DOCKER_INFLUXDB_INIT_BUCKET=metrics
-DOCKER_INFLUXDB_INIT_RETENTION=1d
-DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=$token
-"@
-($influxContent.Trim() + "`n") | Set-Content -Encoding ascii (Join-Path $config 'influx.env')
-$consumersContent = @"
-INFLUX_TOKEN=$token
-INFLUX_ORG=research
-INFLUX_BUCKET=metrics
-LOKI_USER=research
-LOKI_PASSWORD=$lokiPass
-KAFKA_SECURITY_PROTOCOL=PLAINTEXT
-IEC_LIGHT_LOGS=1
-KAFKA_USER=
-KAFKA_PASSWORD=
-default_topic=CWSproyect
-SV_SAMPLE_RATE=4800
-HARM_F0=60
-HARM_FS=4800
-HARM_MAX_ORDER=50
-HARM_WINDOW_CYCLES=1
-HARM_OVERLAP=0.5
-HARM_SIGNALS=currents,voltages
-"@
-($consumersContent.Trim() + "`n") | Set-Content -Encoding ascii (Join-Path $config 'consumers.env')
-$interfaceContent = @"
-APP_HOST=0.0.0.0
-APP_PORT=5050
-LOG_LEVEL=INFO
-INFLUX_TOKEN=$token
-INFLUX_ORG=research
-INFLUX_BUCKET=metrics
-INFLUX_QUERY_TIMEOUT_MS=15000
-METADATA_CACHE_TTL_SEC=20
-DEFAULT_MAX_POINTS=5000
-MAX_QUERY_POINTS=50000
-SAMPLE_INTERVAL_US=208
-"@
-($interfaceContent.Trim() + "`n") | Set-Content -Encoding ascii (Join-Path $config 'interface.env')
-& python (Join-Path $PSScriptRoot 'package.py')
+$deployDir = Join-Path $Root 'deploy'
+$bundle = Join-Path $Root ((Split-Path $Root -Leaf) + '-private.zip')
+Write-Host "Validando plantilla CloudFormation..." -ForegroundColor Cyan
+
+$template = Join-Path $deployDir 'aws-ec2-stack.yaml'
+
+Invoke-Aws -Arguments @(
+    'cloudformation', 'validate-template',
+    '--template-body', "file://$template"
+) | Out-Null
+
+& python (Join-Path $deployDir 'package.py') --init-config --output $bundle
 if ($LASTEXITCODE -ne 0) { throw 'Failed to package project' }
-$bundle=Join-Path (Split-Path $Root -Parent) 'IEC61850_Cloud_Refactor_2026-private.zip'
 $bucket=("iec61850-"+$account+"-"+$Region+"-"+(RandomHex 4)).ToLowerInvariant()
 Write-Host "Creating temporary PRIVATE S3 artifact bucket: $bucket"
 if ($Region -eq 'us-east-1') { Invoke-Aws -Arguments @('s3api','create-bucket','--bucket',$bucket) | Out-Null }
@@ -123,16 +121,6 @@ $stateObj=[ordered]@{Profile=$Profile;Region=$Region;Stack=$Stack;Bucket=$bucket
 $stateObj | ConvertTo-Json | Set-Content -Encoding UTF8 $state
 Invoke-Aws -Arguments @('s3api','put-public-access-block','--bucket',$bucket,'--public-access-block-configuration','BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true') | Out-Null
 Invoke-Aws -Arguments @('s3api','put-object','--bucket',$bucket,'--key','project.zip','--body',$bundle,'--server-side-encryption','AES256') | Out-Null
-
-Write-Host ""
-Write-Host "Validando plantilla CloudFormation..." -ForegroundColor Cyan
-
-$template = Join-Path $PSScriptRoot 'aws-ec2-stack.yaml'
-
-Invoke-Aws -Arguments @(
-    'cloudformation', 'validate-template',
-    '--template-body', "file://$template"
-) | Out-Null
 
 Write-Host "[OK] Plantilla validada." -ForegroundColor Green
 Write-Host "Creando 7 EC2. Esto genera costos en AWS." -ForegroundColor Yellow
@@ -152,8 +140,24 @@ try {
         "ViewerCidr=$ViewerCidr",
         "ArtifactBucket=$bucket",
         "ArtifactKey=project.zip",
-        "StandardInstanceType=$StandardInstanceType","KafkaInstanceType=$KafkaInstanceType",
-        "AiInstanceType=$AiInstanceType"
+        "KafkaInstanceType=$($nodeTypes.Kafka)",
+        "InfluxInstanceType=$($nodeTypes.Influx)",
+        "LokiInstanceType=$($nodeTypes.Loki)",
+        "StorageInstanceType=$($nodeTypes.Storage)",
+        "ClarkeInstanceType=$($nodeTypes.Clarke)",
+        "HarmonicsInstanceType=$($nodeTypes.Harmonics)",
+        "InterfaceInstanceType=$($nodeTypes.Interface)",
+        "AiInstanceType=$AiInstanceType",
+        "KafkaDiskGiB=$KafkaDiskGiB",
+        "InfluxDiskGiB=$InfluxDiskGiB",
+        "LokiDiskGiB=$LokiDiskGiB",
+        "StorageDiskGiB=$StorageDiskGiB",
+        "ClarkeDiskGiB=$ClarkeDiskGiB",
+        "HarmonicsDiskGiB=$HarmonicsDiskGiB",
+        "InterfaceDiskGiB=$InterfaceDiskGiB",
+        "AiDiskGiB=$AiDiskGiB",
+        "KafkaRetentionHours=$KafkaRetentionHours",
+        "KafkaRetentionGiB=$KafkaRetentionGiB"
     ) | Out-Host
 
 }
@@ -188,7 +192,7 @@ catch {
 }
 
 Write-Host ""
-Write-Host "[OK] CloudFormation completado." -ForegroundColor Green
+Write-Host "[OK] CloudFormation recibio las senales de readiness." -ForegroundColor Green
 
 Write-Host "Consultando direcciones IP actuales..." -ForegroundColor Cyan
 

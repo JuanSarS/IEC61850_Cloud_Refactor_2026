@@ -1,5 +1,7 @@
 from flask import Blueprint, current_app, jsonify, request
 
+from urllib3.exceptions import TimeoutError
+
 bp = Blueprint("series", __name__, url_prefix="/api/v1/series")
 
 
@@ -35,6 +37,8 @@ def query_series():
         return jsonify(result)
     except ValueError as exc:
         return _bad_request(str(exc))
+    except TimeoutError:
+        return jsonify({"error": "La consulta a InfluxDB agoto el plazo."}), 504
     except Exception as exc:
-        current_app.logger.exception("query_series_failed")
-        return jsonify({"error": "query execution failed", "detail": str(exc)}), 500
+        current_app.logger.warning("series query failed (%s)", type(exc).__name__)
+        return jsonify({"error": "No se pudo consultar InfluxDB."}), 502

@@ -10,6 +10,8 @@ class SampleBatchBuffer:
         self.pending = []
 
     def add(self, sample: dict):
+        if len(self.pending) >= self.batch_size:
+            self.flush()
         self.pending.append(sample)
         if len(self.pending) >= self.batch_size:
             self.flush()
@@ -18,7 +20,6 @@ class SampleBatchBuffer:
         if not self.pending:
             return
         records = self.pending
-        self.pending = []
         if self.batch_size == 1:
             payload = records[0]  # LEGACY wire format: one JSON sample per message
         else:
@@ -30,6 +31,7 @@ class SampleBatchBuffer:
                 'samples': records,
             }
         self.emit(payload, len(records))
+        self.pending = []
 
 
 def expand_message(message):
