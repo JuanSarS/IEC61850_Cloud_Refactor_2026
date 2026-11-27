@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY requirements_ai.txt .
+RUN pip install --no-cache-dir -r requirements_ai.txt
+
+COPY common.py .
+COPY consumer_IA.py .
+COPY configpy.env .
+COPY IA.env .
+COPY harmonics_clarke_CNN_LSTM.h5 .

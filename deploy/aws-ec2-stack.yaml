@@ -1,0 +1,797 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Research-only IEC61850 cloud stack, 7 EC2 without AI by default and temporary public IPv4, no Elastic IP / NAT GW
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+  ProducerCidr:
+    Type: String
+    Description: Public IPv4/32 of local producer; no auth / no TLS for this experimental test
+  ViewerCidr:
+    Type: String
+    Description: Public IPv4/32 for web UI
+  ArtifactBucket:
+    Type: String
+  ArtifactKey:
+    Type: String
+    Default: project.zip
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  StandardInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues:
+      - t3.small
+      - c7i-flex.large
+      - m7i-flex.large
+  KafkaInstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedValues:
+      - m7i-flex.large
+      - c7i-flex.large
+  AiInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues:
+      - t3.small
+      - m7i-flex.large
+  EnableAI:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+Conditions:
+  CreateAI: !Equals [!Ref EnableAI, 'true']
+Resources:
+  ArtifactRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service:
+            - ec2.amazonaws.com
+          Action:
+          - sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+      - PolicyName: ProjectGetPrivateZip
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - s3:GetObject
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:s3:::${ArtifactBucket}/${ArtifactKey}
+  NodeProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+      - Ref: ArtifactRole
+  KafkaSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 kafka limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  InfluxSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 influx limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  LokiSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 loki limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  StorageSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 storage limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  ClarkeSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 clarke limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  HarmonicsSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 harmonics limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  AISG:
+    Condition: CreateAI
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 ai limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  InterfaceSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId:
+        Ref: VpcId
+      GroupDescription: Experimental IEC61850 interface limited ingress
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+  KafkaInternal0:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: KafkaSG
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId:
+        Ref: StorageSG
+  InfluxInternal0:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InfluxSG
+      IpProtocol: tcp
+      FromPort: 8086
+      ToPort: 8086
+      SourceSecurityGroupId:
+        Ref: StorageSG
+  LokiInternal0:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: LokiSG
+      IpProtocol: tcp
+      FromPort: 3101
+      ToPort: 3101
+      SourceSecurityGroupId:
+        Ref: StorageSG
+  KafkaInternal1:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: KafkaSG
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId:
+        Ref: ClarkeSG
+  InfluxInternal1:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InfluxSG
+      IpProtocol: tcp
+      FromPort: 8086
+      ToPort: 8086
+      SourceSecurityGroupId:
+        Ref: ClarkeSG
+  LokiInternal1:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: LokiSG
+      IpProtocol: tcp
+      FromPort: 3101
+      ToPort: 3101
+      SourceSecurityGroupId:
+        Ref: ClarkeSG
+  KafkaInternal2:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: KafkaSG
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId:
+        Ref: HarmonicsSG
+  InfluxInternal2:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InfluxSG
+      IpProtocol: tcp
+      FromPort: 8086
+      ToPort: 8086
+      SourceSecurityGroupId:
+        Ref: HarmonicsSG
+  LokiInternal2:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: LokiSG
+      IpProtocol: tcp
+      FromPort: 3101
+      ToPort: 3101
+      SourceSecurityGroupId:
+        Ref: HarmonicsSG
+  KafkaInternal3:
+    Condition: CreateAI
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: KafkaSG
+      IpProtocol: tcp
+      FromPort: 9092
+      ToPort: 9092
+      SourceSecurityGroupId:
+        Ref: AISG
+  InfluxInternal3:
+    Condition: CreateAI
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InfluxSG
+      IpProtocol: tcp
+      FromPort: 8086
+      ToPort: 8086
+      SourceSecurityGroupId:
+        Ref: AISG
+  LokiInternal3:
+    Condition: CreateAI
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: LokiSG
+      IpProtocol: tcp
+      FromPort: 3101
+      ToPort: 3101
+      SourceSecurityGroupId:
+        Ref: AISG
+  InfluxInterface:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InfluxSG
+      IpProtocol: tcp
+      FromPort: 8086
+      ToPort: 8086
+      SourceSecurityGroupId:
+        Ref: InterfaceSG
+  LokiFromKafkaObserver:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: LokiSG
+      IpProtocol: tcp
+      FromPort: 3101
+      ToPort: 3101
+      SourceSecurityGroupId:
+        Ref: KafkaSG
+  KafkaProducer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: KafkaSG
+      IpProtocol: tcp
+      FromPort: 9093
+      ToPort: 9093
+      CidrIp:
+        Ref: ProducerCidr
+  UiViewer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:
+        Ref: InterfaceSG
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      CidrIp:
+        Ref: ViewerCidr
+  KafkaNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: KafkaInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 30
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: KafkaSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-kafka
+      - Key: ResearchRole
+        Value: kafka
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
+            LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
+            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh kafka\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ kafka down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  InfluxNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 30
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: InfluxSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-influx
+      - Key: ResearchRole
+        Value: influx
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
+            LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
+            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh influx\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ influx down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  LokiNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 20
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: LokiSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-loki
+      - Key: ResearchRole
+        Value: loki
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=127.0.0.1\" >> deploy/runtime.env\nprintf \"%s\\n\" \"\
+            LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n[Unit]\n\
+            Description=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh loki\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ loki down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  StorageNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 20
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: StorageSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-storage
+      - Key: ResearchRole
+        Value: storage
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
+            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
+            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh storage\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ storage down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  ClarkeNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 20
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: ClarkeSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-clarke
+      - Key: ResearchRole
+        Value: clarke
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
+            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
+            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh clarke\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ clarke down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  HarmonicsNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 20
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: HarmonicsSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-harmonics
+      - Key: ResearchRole
+        Value: harmonics
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
+            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
+            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh harmonics\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml\
+            \ --profile harmonics down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  AINode:
+    Condition: CreateAI
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: AiInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 30
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: AISG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-ai
+      - Key: ResearchRole
+        Value: ai
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=${KafkaNode.PrivateIp}\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
+            \ \"%s\\n\" \"LOKI_HOST=${LokiNode.PrivateIp}\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service\
+            \ <<'UNIT'\n[Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh ai\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml --profile\
+            \ ai down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\nUNIT\n\
+            systemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+  InterfaceNode:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId:
+        Ref: LatestAmiId
+      InstanceType:
+        Ref: StandardInstanceType
+      IamInstanceProfile:
+        Ref: NodeProfile
+      MetadataOptions:
+        HttpTokens: required
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 20
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: true
+        GroupSet:
+        - Ref: InterfaceSG
+        SubnetId:
+          Ref: PublicSubnetId
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-interface
+      - Key: ResearchRole
+        Value: interface
+      UserData:
+        Fn::Base64:
+          Fn::Sub: "#!/bin/bash\nset -euxo pipefail\ndnf install -y docker unzip openssl awscli-2 || dnf install -y docker\
+            \ unzip openssl\nsystemctl enable --now docker\nmkdir -p /usr/local/lib/docker/cli-plugins\nif ! docker compose\
+            \ version >/dev/null 2>&1; then\n  curl -fsSL --retry 5 https://github.com/docker/compose/releases/download/v2.39.2/docker-compose-linux-x86_64\
+            \ -o /usr/local/lib/docker/cli-plugins/docker-compose\n  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose\n\
+            fi\nmkdir -p /opt/iec61850\naws s3 cp \"s3://${ArtifactBucket}/${ArtifactKey}\" /tmp/iec-project.zip\nunzip -oq\
+            \ /tmp/iec-project.zip -d /opt/iec61850\ncd /opt/iec61850/IEC61850_Cloud_Refactor_2026\nchmod +x deploy/start-node.sh\
+            \ deploy/check-node.sh\nprintf \"DEFAULT_TOPIC=CWSproyect\\n\" > deploy/runtime.env\nprintf \"%s\\n\" \"KAFKA_HOST=127.0.0.1\"\
+            \ >> deploy/runtime.env\nprintf \"%s\\n\" \"INFLUX_HOST=${InfluxNode.PrivateIp}\" >> deploy/runtime.env\nprintf\
+            \ \"%s\\n\" \"LOKI_HOST=127.0.0.1\" >> deploy/runtime.env\n\ncat > /etc/systemd/system/iec61850-node.service <<'UNIT'\n\
+            [Unit]\nDescription=IEC61850 cloud research role\nWants=network-online.target docker.service\nAfter=network-online.target\
+            \ docker.service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nWorkingDirectory=/opt/iec61850/IEC61850_Cloud_Refactor_2026\n\
+            ExecStart=/bin/bash deploy/start-node.sh interface\nExecStop=/usr/bin/docker compose -f deploy/compose.aws.yml\
+            \ --profile interface down\nTimeoutStartSec=1800\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n\
+            UNIT\nsystemctl daemon-reload\nsystemctl enable --now iec61850-node.service\n"
+Outputs:
+  KafkaInstanceId:
+    Value:
+      Ref: KafkaNode
+  KafkaPublicIp:
+    Value:
+      Fn::GetAtt:
+      - KafkaNode
+      - PublicIp
+  KafkaPrivateIp:
+    Value:
+      Fn::GetAtt:
+      - KafkaNode
+      - PrivateIp
+  InfluxInstanceId:
+    Value:
+      Ref: InfluxNode
+  InfluxPublicIp:
+    Value:
+      Fn::GetAtt:
+      - InfluxNode
+      - PublicIp
+  InfluxPrivateIp:
+    Value:
+      Fn::GetAtt:
+      - InfluxNode
+      - PrivateIp
+  LokiInstanceId:
+    Value:
+      Ref: LokiNode
+  LokiPublicIp:
+    Value:
+      Fn::GetAtt:
+      - LokiNode
+      - PublicIp
+  LokiPrivateIp:
+    Value:
+      Fn::GetAtt:
+      - LokiNode
+      - PrivateIp
+  StorageInstanceId:
+    Value:
+      Ref: StorageNode
+  StoragePublicIp:
+    Value:
+      Fn::GetAtt:
+      - StorageNode
+      - PublicIp
+  StoragePrivateIp:
+    Value:
+      Fn::GetAtt:
+      - StorageNode
+      - PrivateIp
+  ClarkeInstanceId:
+    Value:
+      Ref: ClarkeNode
+  ClarkePublicIp:
+    Value:
+      Fn::GetAtt:
+      - ClarkeNode
+      - PublicIp
+  ClarkePrivateIp:
+    Value:
+      Fn::GetAtt:
+      - ClarkeNode
+      - PrivateIp
+  HarmonicsInstanceId:
+    Value:
+      Ref: HarmonicsNode
+  HarmonicsPublicIp:
+    Value:
+      Fn::GetAtt:
+      - HarmonicsNode
+      - PublicIp
+  HarmonicsPrivateIp:
+    Value:
+      Fn::GetAtt:
+      - HarmonicsNode
+      - PrivateIp
+  AIInstanceId:
+    Condition: CreateAI
+    Value:
+      Ref: AINode
+  AIPublicIp:
+    Condition: CreateAI
+    Value:
+      Fn::GetAtt:
+      - AINode
+      - PublicIp
+  AIPrivateIp:
+    Condition: CreateAI
+    Value:
+      Fn::GetAtt:
+      - AINode
+      - PrivateIp
+  InterfaceInstanceId:
+    Value:
+      Ref: InterfaceNode
+  InterfacePublicIp:
+    Value:
+      Fn::GetAtt:
+      - InterfaceNode
+      - PublicIp
+  InterfacePrivateIp:
+    Value:
+      Fn::GetAtt:
+      - InterfaceNode
+      - PrivateIp

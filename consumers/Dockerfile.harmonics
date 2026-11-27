@@ -1,0 +1,13 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Copiar requirements
+COPY requirements.txt .
+
+# Instalar SOLO lo necesario para el cálculo de armónicos
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copiar código
+COPY common.py .
+COPY harmonic_calc.py .

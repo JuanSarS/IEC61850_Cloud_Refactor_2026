@@ -1,0 +1,1 @@
+Se preservan `Dockerfile` y `entrypoint.sh` por indicación del usuario, pero **no se ejecutan** en el nuevo stack: el script previo invoca `influx setup` y no inicia el daemon. Se usa directamente la imagen oficial de InfluxDB con inicialización por variables de entorno (compose.aws.yml). Consulta `config/README_COMANDOS_INFLUX.md`.

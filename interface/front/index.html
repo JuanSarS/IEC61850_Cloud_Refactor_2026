@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CWS Time-Series Viewer</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.min.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <main class="layout">
+    <header class="panel">
+      <h1>IEC 61850 · Monitor de formas de onda</h1>
+      <p>Mediciones almacenadas en InfluxDB. Eje temporal UTC o relativo; analisis de Clarke por cursor.</p>
+      <p><a href="./harmonics.html">Abrir interfaz Harmonics</a></p>
+      <p><a href="./harmonics_raw.html">Abrir interfaz Harmonics Raw</a></p>
+    </header>
+
+    <section class="panel controls" id="controls">
+      <div class="control-grid">
+        <label>
+          API Base URL
+          <input id="apiBase" type="text" value="http://localhost:5050" />
+        </label>
+
+        <label>
+          Medicion
+          <select id="measurement"></select>
+        </label>
+
+        <label>
+          MeasurePoint
+          <select id="measurePoint"></select>
+        </label>
+
+        <label>
+          Preset de rango
+          <select id="presetRange">
+            <option value="-100ms">Ultimos 100 ms</option>
+            <option value="-200ms" selected>Ultimos 200 ms</option>
+            <option value="-500ms">Ultimos 500 ms</option>
+            <option value="-1s">Ultimo 1 s</option>
+            <option value="-5s">Ultimos 5 s</option>
+            <option value="-30s">Ultimos 30 s</option>
+            <option value="-2m">Ultimos 2 min</option>
+            <option value="-10m">Ultimos 10 min</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+
+        <label>
+          Inicio custom (UTC)
+          <input id="startTime" type="datetime-local" disabled />
+        </label>
+
+        <label>
+          Fin custom (UTC)
+          <input id="stopTime" type="datetime-local" disabled />
+        </label>
+
+        <label>
+          Modo de consulta
+          <select id="queryMode">
+            <option value="raw" selected>Raw (sin reducir forma de onda)</option>
+            <option value="auto">Auto (raw para ondas)</option>
+            <option value="aggregate">Resumen agregado (no forma de onda)</option>
+          </select>
+        </label>
+
+        <label id="harmonicModeWrap" hidden>
+          Modo barras harmonics
+          <select id="harmonicMode">
+            <option value="last" selected>Valor en ultimo instante</option>
+            <option value="avg">Promedio en intervalo</option>
+          </select>
+        </label>
+
+        <label>
+          Every (modo aggregate)
+          <input id="every" type="text" placeholder="ej. 1ms o 500us" />
+        </label>
+
+        <label>
+          Max puntos por serie
+          <input id="maxPoints" type="number" min="200" step="100" value="10000" max="50000" />
+        </label>
+
+        <label>
+          Auto refresh
+          <select id="autoRefresh">
+            <option value="off">Off</option>
+            <option value="on" selected>On</option>
+          </select>
+        </label>
+
+        <label>
+          Intervalo refresh (ms)
+          <input id="refreshMs" type="number" min="200" step="100" value="2000" />
+        </label>
+        <label>Eje temporal
+          <select id="timeAxis">
+            <option value="utc" selected>Timestamp UTC</option>
+            <option value="ms">Relativo (ms)</option>
+            <option value="s">Relativo (s)</option>
+          </select>
+        </label>
+        <label id="clarkeViewWrap" hidden>Plano Clarke
+          <select id="clarkeView">
+            <option value="cycle" selected>Un periodo alrededor del cursor</option>
+            <option value="all">Todo el intervalo consultado</option>
+          </select>
+        </label>
+        <label id="nominalHzWrap" hidden>Frecuencia para seleccionar periodo
+          <input id="nominalHz" type="number" min="1" max="1000" step="0.1" value="60" />
+        </label>
+      </div>
+      <p id="waveformNotice" class="waveform-notice"></p>
+      <div class="selection-bar" id="selectionBar" hidden>
+        <strong id="selectionText">Mueva el cursor sobre una grafica temporal.</strong>
+        <button id="unlockCursor" type="button">Liberar cursor</button>
+      </div>
+
+      <div class="filters-row">
+        <div>
+          <h3>Tags adicionales</h3>
+          <div id="tagFilters" class="tag-filters"></div>
+        </div>
+        <div>
+          <h3>Fields</h3>
+          <div class="field-actions">
+            <button id="selectAllFields" type="button">Seleccionar todo</button>
+            <button id="selectVoltageCurrent" type="button">Voltaje + Corriente</button>
+            <button id="clearFields" type="button">Limpiar</button>
+          </div>
+          <div id="fieldList" class="field-list"></div>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <button id="loadNow" type="button">Consultar ahora</button>
+        <button id="refreshSchema" type="button">Refrescar metadata</button>
+        <span id="statusText">Esperando...</span>
+      </div>
+    </section>
+
+    <section class="panel metrics" id="queryStats"></section>
+
+    <section class="charts" id="charts"></section>
+  </main>
+
+  <script type="module" src="./app.js?v=20261126-waveform-v3"></script>
+</body>
+
+</html>

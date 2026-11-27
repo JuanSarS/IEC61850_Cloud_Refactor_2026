@@ -1,0 +1,9 @@
+loki/.htpasswd
+deploy/.state.json
+*.pyc
+__pycache__/
+*.zip
+*.log
+.venv/
+monitor/state/
+*-private.zip

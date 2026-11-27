@@ -1,0 +1,17 @@
+﻿# --- Requeridos por módulos ---
+numpy==2.3.2
+python-dotenv==1.1.1
+pandas==2.3.2
+matplotlib==3.10.6
+
+# --- InfluxDB ---
+influxdb-client==1.49.0
+
+# --- Quix Streams (procesamiento Kafka) ---
+quixstreams==3.22.0
+
+# --- Logging Loki (solo si lo usas realmente) ---
+python-logging-loki==0.3.1
+
+# --- Compatibilidad de fechas (si usas la conversión legacy de TZ) ---
+pytz==2025.2

@@ -1,0 +1,12 @@
+# Base dependencies for consumer_IA
+numpy==1.26.4
+python-dotenv==1.1.1
+pandas==2.3.2
+matplotlib==3.10.6
+influxdb-client==1.49.0
+quixstreams==3.22.0
+python-logging-loki==0.3.1
+pytz==2025.2
+
+# AI inference runtime (compatible with newer .h5 model format)
+tensorflow-cpu==2.20.0

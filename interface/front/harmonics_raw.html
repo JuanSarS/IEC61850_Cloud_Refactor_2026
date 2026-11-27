@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CWS Harmonics Raw Viewer</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <main class="layout">
+    <header class="panel">
+      <h1>Harmonics Raw Viewer</h1>
+      <p>Consulta directa a la medicion Harmonics en Influx (no HarmonicEstimation).</p>
+    </header>
+
+    <section class="panel controls">
+      <div class="control-grid">
+        <label>
+          API Base URL
+          <input id="apiBase" type="text" value="http://localhost:5050" />
+        </label>
+
+        <label>
+          Rango
+          <select id="presetRange">
+            <option value="-30s">Ultimos 30 s</option>
+            <option value="-2m" selected>Ultimos 2 min</option>
+            <option value="-10m">Ultimos 10 min</option>
+            <option value="-30m">Ultimos 30 min</option>
+          </select>
+        </label>
+
+        <label>
+          MeasurePoint
+          <select id="measurePoint"></select>
+        </label>
+
+        <label>
+          Snapshot
+          <select id="snapshotMode">
+            <option value="last" selected>Ultimo timestamp comun</option>
+            <option value="avg">Promedio del rango</option>
+          </select>
+        </label>
+
+        <label>
+          Auto refresh
+          <select id="autoRefresh">
+            <option value="off">Off</option>
+            <option value="on" selected>On</option>
+          </select>
+        </label>
+
+        <label>
+          Intervalo refresh (ms)
+          <input id="refreshMs" type="number" min="300" step="100" value="1000" />
+        </label>
+      </div>
+
+      <div class="action-row">
+        <button id="loadNow" type="button">Consultar Harmonics</button>
+        <span id="statusText">Esperando...</span>
+      </div>
+    </section>
+
+    <section class="charts" id="harmonicCharts"></section>
+
+    <section class="charts" id="thdPanel"></section>
+
+    <section class="panel">
+      <h3>Raw (snapshot aplicado)</h3>
+      <pre id="rawOutput" class="chart-meta" style="white-space: pre-wrap; max-height: 320px; overflow: auto;">[]</pre>
+    </section>
+  </main>
+
+  <script type="module" src="./harmonics_raw.js"></script>
+</body>
+
+</html>

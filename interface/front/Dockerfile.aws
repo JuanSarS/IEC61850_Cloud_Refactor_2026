@@ -1,0 +1,6 @@
+FROM nginx:1.27-alpine
+COPY . /usr/share/nginx/html/
+COPY nginx-interface.conf /etc/nginx/conf.d/default.conf
+COPY run-front.sh /usr/local/bin/run-front.sh
+RUN chmod +x /usr/local/bin/run-front.sh
+CMD ["/usr/local/bin/run-front.sh"]

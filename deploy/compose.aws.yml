@@ -1,0 +1,184 @@
+name: iec61850
+services:
+  zookeeper:
+    profiles: [kafka]
+    image: zookeeper:3.8.1
+    environment:
+      ZOO_MY_ID: "1"
+      ZOO_PORT: "2181"
+      ZOO_TICK_TIME: "2000"
+    volumes: [zookeeper-storage:/data, zookeeper-logs:/datalog]
+    restart: unless-stopped
+  kafka:
+    profiles: [kafka]
+    image: wurstmeister/kafka:2.13-2.7.0
+    depends_on: [zookeeper]
+    environment:
+      KAFKA_BROKER_ID: "1"
+      KAFKA_HEAP_OPTS: "-Xms1G -Xmx2G"
+      KAFKA_LISTENERS: "INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:9093"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://${PRIVATE_IP:?missing}:9092,EXTERNAL://${PUBLIC_IP:?missing}:9093"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_CREATE_TOPICS: "${DEFAULT_TOPIC:-CWSproyect}:1:1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: "1"
+      KAFKA_LOG_RETENTION_HOURS: "2"
+      KAFKA_LOG_RETENTION_BYTES: "8589934592"
+      KAFKA_LOG_SEGMENT_BYTES: "268435456"
+      KAFKA_MESSAGE_MAX_BYTES: "16000000"
+      KAFKA_REPLICA_FETCH_MAX_BYTES: "16000000"
+    ports: ["9092:9092", "9093:9093"]
+    volumes: [kafka-data:/kafka]
+    restart: unless-stopped
+  influxdb:
+    profiles: [influx]
+    image: influxdb:2.1.1
+    env_file: [../config/influx.env]
+    volumes: [influxdb-storage:/var/lib/influxdb2]
+    ports: ["8086:8086"]
+    restart: unless-stopped
+  loki:
+    profiles: [loki]
+    image: grafana/loki:2.7.3
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes: [loki-data:/loki]
+    restart: unless-stopped
+  loki-proxy:
+    profiles: [loki]
+    image: nginx:1.27-alpine
+    depends_on: [loki]
+    ports: ["3101:80"]
+    volumes:
+      - ../loki/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../loki/.htpasswd:/etc/nginx/.htpasswd:ro
+    restart: unless-stopped
+  consumer-storage:
+    profiles: [storage]
+    build: {context: ../consumers, dockerfile: Dockerfile}
+    command: python -u consumer_storage.py
+    env_file: [../config/consumers.env]
+    environment: &consumer_common
+      KAFKA_BOOTSTRAP: "${KAFKA_HOST:?missing}:9092"
+      KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+      KAFKA_USER: ""
+      KAFKA_PASSWORD: ""
+      INFLUX_URL: "http://${INFLUX_HOST:?missing}:8086"
+      loki_address: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+      IEC_LIGHT_LOGS: "1"
+      IEC_METRICS_FILE: "/iec-metrics/current.json"
+    volumes: [../monitor/state:/iec-metrics]
+    restart: unless-stopped
+  consumer-clarke:
+    profiles: [clarke]
+    build: {context: ../consumers, dockerfile: Dockerfile}
+    command: python -u consumer_metrics.py
+    env_file: [../config/consumers.env]
+    environment: *consumer_common
+    volumes: [../monitor/state:/iec-metrics]
+    restart: unless-stopped
+  consumer-harmonics:
+    profiles: [harmonics]
+    build: {context: ../consumers, dockerfile: Dockerfile.harmonics}
+    command: python -u harmonic_calc.py
+    env_file: [../config/consumers.env]
+    environment: *consumer_common
+    volumes: [../monitor/state:/iec-metrics]
+    restart: unless-stopped
+  consumer-ai:
+    profiles: [ai]
+    build: {context: ../consumers, dockerfile: Dockerfile.AI}
+    command: python -u consumer_IA.py
+    env_file: [../config/consumers.env]
+    environment:
+      <<: *consumer_common
+      IA_TOPIC: "${DEFAULT_TOPIC:-CWSproyect}"
+      IA_MODEL_PATH: /app/harmonics_clarke_CNN_LSTM.h5
+    volumes: [../monitor/state:/iec-metrics]
+    restart: unless-stopped
+  observer-hub:
+    profiles: [kafka]
+    build: {context: ../monitor, dockerfile: Dockerfile.hub}
+    depends_on: [kafka]
+    env_file: [../config/consumers.env]
+    environment:
+      KAFKA_BOOTSTRAP: "kafka:9092"
+      OBSERVER_TOPIC: "${OBSERVER_TOPIC:-iec-observer}"
+      LOKI_URL: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+    restart: unless-stopped
+  observer-storage:
+    profiles: [storage]
+    image: python:3.12-alpine
+    command: python -u /monitor/sidecar.py
+    env_file: [../config/consumers.env]
+    environment:
+      OBSERVER_ROLE: "consumer-storage"
+      OBSERVER_METRICS_FILE: /iec-metrics/current.json
+      LOKI_URL: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+    volumes:
+      - ../monitor:/monitor:ro
+      - ../monitor/state:/iec-metrics:ro
+    restart: unless-stopped
+  observer-clarke:
+    profiles: [clarke]
+    image: python:3.12-alpine
+    command: python -u /monitor/sidecar.py
+    env_file: [../config/consumers.env]
+    environment:
+      OBSERVER_ROLE: "consumer-clarke"
+      OBSERVER_METRICS_FILE: /iec-metrics/current.json
+      LOKI_URL: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+    volumes:
+      - ../monitor:/monitor:ro
+      - ../monitor/state:/iec-metrics:ro
+    restart: unless-stopped
+  observer-harmonics:
+    profiles: [harmonics]
+    image: python:3.12-alpine
+    command: python -u /monitor/sidecar.py
+    env_file: [../config/consumers.env]
+    environment:
+      OBSERVER_ROLE: "consumer-harmonics"
+      OBSERVER_METRICS_FILE: /iec-metrics/current.json
+      LOKI_URL: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+    volumes:
+      - ../monitor:/monitor:ro
+      - ../monitor/state:/iec-metrics:ro
+    restart: unless-stopped
+  observer-ai:
+    profiles: [ai]
+    image: python:3.12-alpine
+    command: python -u /monitor/sidecar.py
+    env_file: [../config/consumers.env]
+    environment:
+      OBSERVER_ROLE: "consumer-ai"
+      OBSERVER_METRICS_FILE: /iec-metrics/current.json
+      LOKI_URL: "http://${LOKI_HOST:?missing}:3101/loki/api/v1/push"
+    volumes:
+      - ../monitor:/monitor:ro
+      - ../monitor/state:/iec-metrics:ro
+    restart: unless-stopped
+  interface-back:
+    profiles: [interface]
+    build: {context: ../interface/back, dockerfile: Dockerfile}
+    env_file: [../config/interface.env]
+    environment:
+      INFLUX_URL: "http://${INFLUX_HOST:?missing}:8086"
+      ALLOWED_ORIGINS: "http://${PUBLIC_IP:?missing}:8080"
+    restart: unless-stopped
+  interface-front:
+    profiles: [interface]
+    build: {context: ../interface/front, dockerfile: Dockerfile.aws}
+    depends_on: [interface-back]
+    ports: ["8080:80"]
+    environment:
+      UI_PUBLIC_URL: "http://${PUBLIC_IP:?missing}:8080"
+    restart: unless-stopped
+volumes:
+  zookeeper-storage:
+  zookeeper-logs:
+  kafka-data:
+  influxdb-storage:
+  loki-data:
