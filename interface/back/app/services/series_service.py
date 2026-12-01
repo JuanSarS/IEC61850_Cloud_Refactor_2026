@@ -127,7 +127,7 @@ class SeriesService:
         # For instantaneous waveforms, auto is lossless or explicitly rejected.
         # It must never silently turn a 60 Hz waveform into a false low-frequency trace.
         if waveform and not aggregate_requested and range_us > max_points * self.sample_interval_us * 1.03:
-            raise ValueError("Ventana demasiado larga para forma de onda sin reducir muestras. Acorte el rango o aumente Max puntos (hasta 50000), o seleccione Resumen agregado.")
+            raise ValueError("Ventana demasiado larga para forma de onda sin reducir muestras. Acorte el rango o aumente Max puntos (hasta 200000), o seleccione Resumen agregado.")
         aggregate_auto = not waveform and mode == "auto" and estimated_raw_points > max_points
         aggregate_applied = aggregate_requested or aggregate_auto
 

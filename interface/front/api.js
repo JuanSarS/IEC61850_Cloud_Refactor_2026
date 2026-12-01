@@ -5,7 +5,7 @@ export class ApiClient {
 
   async request(path, payload) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 22000);
+    const timer = setTimeout(() => controller.abort(), 100000);
     try {
       const response = await fetch(`${this.getBaseUrl()}${path}`, {
         ...(payload ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)} : {}),

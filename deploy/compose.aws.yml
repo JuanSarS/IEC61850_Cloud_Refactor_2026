@@ -171,6 +171,8 @@ services:
     build: {context: .., dockerfile: interface/back/Dockerfile}
     env_file: [../config/interface.env]
     environment:
+      MAX_QUERY_POINTS: "200000"
+      INFLUX_QUERY_TIMEOUT_MS: "45000"
       INFLUX_URL: "http://${INFLUX_HOST:?missing}:8086"
       HARM_FS: "${HARM_FS:-4800}"
       HARM_DSP_MAX_ORDER: "${HARM_DSP_MAX_ORDER:-25}"

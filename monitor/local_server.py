@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'GET' and path == '/local/status':
             return self.reply(json.dumps({"service":"iec61850-lab","root":str(ROOT)}).encode(), 'application/json')
         if path in ('/api/v1/meta/schema', '/api/v1/series/query', '/api/v1/harmonics/calculate', '/api/v1/harmonics/stored'):
-            remote = http.client.HTTPConnection(self.server.upstream, timeout=24)
+            remote = http.client.HTTPConnection(self.server.upstream, timeout=90)
             try:
                 remote.request(self.command, self.path, body, {'Content-Type':'application/json'})
                 response = remote.getresponse()

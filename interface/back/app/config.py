@@ -19,10 +19,10 @@ class Settings:
         self.influx_token = os.getenv("INFLUX_TOKEN", "")
         self.influx_org = os.getenv("INFLUX_ORG", "")
         self.influx_bucket = os.getenv("INFLUX_BUCKET", "metrics")
-        self.influx_query_timeout_ms = _to_int(os.getenv("INFLUX_QUERY_TIMEOUT_MS", "15000"), 15000)
+        self.influx_query_timeout_ms = _to_int(os.getenv("INFLUX_QUERY_TIMEOUT_MS", "45000"), 45000)
 
         self.default_max_points = _to_int(os.getenv("DEFAULT_MAX_POINTS", "5000"), 5000)
-        self.max_query_points = _to_int(os.getenv("MAX_QUERY_POINTS", "50000"), 50000)
+        self.max_query_points = _to_int(os.getenv("MAX_QUERY_POINTS", "200000"), 200000)
         self.sample_interval_us = _to_int(os.getenv("SAMPLE_INTERVAL_US", "208"), 208)
         self.metadata_cache_ttl_sec = _to_int(os.getenv("METADATA_CACHE_TTL_SEC", "20"), 20)
 
