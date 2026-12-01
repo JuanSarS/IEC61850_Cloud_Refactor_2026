@@ -100,11 +100,11 @@ export function archive(folder, files) {
   return new Blob([...parts,...directory,end.buffer],{type:"application/zip"});
 }
 
-export async function persist(metadata, images, admin=false) {
+export async function persist(metadata, images, admin=false, dataFiles={}) {
   if (location.hostname === "127.0.0.1") {
     try {
       const response = await fetch(admin ? "/local/panel" : "/local/evidence", {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({metadata,images})
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({metadata,images,data_files:dataFiles})
       });
       if (!response.ok) throw Error("HTTP " + response.status);
       return (await response.json()).folder;
@@ -114,6 +114,7 @@ export async function persist(metadata, images, admin=false) {
   const point = safeName(metadata.MeasurePoint);
   const files = {"metadata.json":new TextEncoder().encode(JSON.stringify(metadata,null,2))};
   for (const [name,data] of Object.entries(images)) files[name] = Uint8Array.from(atob(data), c=>c.charCodeAt(0));
+  for (const [name,content] of Object.entries(dataFiles)) files[name] = new TextEncoder().encode(content);
   const url = URL.createObjectURL(archive(point+"/"+stamp,files));
   const link = Object.assign(document.createElement("a"),{href:url,download:point+"_"+stamp+".zip"});
   link.click();

@@ -56,6 +56,17 @@ def save(data, server, admin):
                 or not all(0 < n <= 32767 for n in struct.unpack('>II', png[16:24]))):
             raise ValueError("PNG no admisible")
         images[name] = png
+    data_files = {}
+    if not admin:
+        for name, content in data.get("data_files", {}).items():
+            if not re.fullmatch(r"(?:Measurements|ClarkeMeasurements|latency|throughput)_AB\.csv|(?:Calculated|Stored)_Harmonics_AB\.json", name):
+                raise ValueError("Nombre de datos no permitido")
+            if not isinstance(content, str):
+                raise ValueError("Contenido de datos no permitido")
+            encoded = content.encode("utf-8")
+            if len(encoded) > 48 * 1024 * 1024:
+                raise ValueError("Archivo de datos demasiado grande")
+            data_files[name] = encoded
     date = datetime.fromisoformat(meta["export_utc"].replace("Z", "+00:00"))
     stamp = date.astimezone(CO).strftime("%Y-%m-%d_%H-%M-%S")
     parent = (server.last_session or server.session) / "monitor" if admin else OUTPUT / safe_name(meta["MeasurePoint"])
@@ -66,6 +77,9 @@ def save(data, server, admin):
         for name, png in images.items():
             with (folder / name).open("xb") as stream:
                 stream.write(png)
+        for name, content in data_files.items():
+            with (folder / name).open("xb") as stream:
+                stream.write(content)
         with (folder / ("panel.json" if admin else "metadata.json")).open("x", encoding="utf8") as stream:
             json.dump(meta, stream, ensure_ascii=False, indent=2)
     except Exception:
