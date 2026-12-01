@@ -86,6 +86,8 @@ def build_bundle(root: Path, output: Path, *, include_ai: bool = False, archive_
     for pattern in ('*.html', '*.css', '*.js'):
         files.extend((root / 'interface/front').glob(pattern))
     for path in files:
+        if path.relative_to(root).parts[0] == 'outputs' or path.suffix.lower() in {'.ndjson', '.pcap', '.pcapng', '.evidence-tmp'}:
+            raise ValueError('Laboratory evidence is local only')
         if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
             raise ValueError(f'Invalid runtime file: {path.relative_to(root)}')
     with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:

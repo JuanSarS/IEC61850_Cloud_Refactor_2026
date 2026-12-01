@@ -1,12 +1,12 @@
-const bogota = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit",
+const utc = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
-export function bogotaTimestamp(epochUs, extraNs = null, timeOnly = false) {
+export function utcTimestamp(epochUs, extraNs = null, timeOnly = false) {
   if (!Number.isFinite(epochUs)) return "—";
   const micros = Math.round(epochUs) % 1_000_000;
-  const parts = Object.fromEntries(bogota.formatToParts(new Date(Math.floor(epochUs / 1000)))
+  const parts = Object.fromEntries(utc.formatToParts(new Date(Math.floor(epochUs / 1000)))
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
   const fraction = String(micros).padStart(6, "0") +
     (extraNs === null ? "" : String(extraNs).padStart(3, "0"));

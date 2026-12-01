@@ -40,6 +40,8 @@ def test_private_bundle_include_only_runtime_data(tmp_path):
     populate_examples(tmp_path)
     init_runtime_config(tmp_path)
     extra = (
+        "outputs/point/run/metadata.json", "outputs/monitor/run/metrics.ndjson",
+        "monitor/local_server.py", "monitor/web/app.js", "monitor/state/collector.lock",
         "deploy/.state.json", "deploy/runtime.env", "scripts/.state.json",
         "producer/comtrades/example.dat", "mu320_productor_windows_final.py",
         "sv_consumer_generic.py", "config/producer.env", "config/nodes.env",

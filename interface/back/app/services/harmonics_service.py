@@ -96,7 +96,7 @@ class HarmonicService:
             raise ValueError("B debe ser posterior a A.")
         if end - start > self.max_ns:
             raise IntervalTooLarge(f"El intervalo máximo es {self.max_ns / SECOND_NS:g} s.")
-        fields = (*FIELDS, *RATES, *SEQUENCES, "timestamp_validated")
+        fields = (*FIELDS, *RATES, *SEQUENCES, "timestamp_validated", "timestamp_origin")
         rows = defaultdict(dict)
         flux = self._query("Measurements", mp, start, end, fields, self.max_samples + 1)
         for row in _stream(self.influx, flux, len(fields) * (self.max_samples + 1)):
@@ -123,6 +123,9 @@ class HarmonicService:
             trusted_times=[row.get("timestamp_validated") for row in complete],
         )
         window = window_metadata(result)
+        origins = {row["timestamp_origin"] for row in complete if isinstance(row.get("timestamp_origin"), str)}
+        if origins:
+            window["timestamp_origins"] = sorted(origins)
         if len(complete) != len(data):
             window["quality_reasons"].append("incomplete_phase_rows")
             window["received_samples"] = len(data)

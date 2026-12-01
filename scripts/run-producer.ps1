@@ -4,6 +4,7 @@ param(
  [ValidateRange(1,4800)][int]$BatchSize=100,
  [int]$Duration=10,[ValidateSet('steady','variable')][string]$ThroughputProfile='steady',[string]$Scenario='mixed',[string]$File='',
  [string]$Interface='Ethernet',
+ [string]$AppId, [string]$SvId, [string]$DstMac,
  [switch]$Loop,
  [switch]$NoRefresh,
  [switch]$ActivePtp,
@@ -16,10 +17,11 @@ $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $envFile=Join-Path $root 'config/producer.env'
 $isMu320 = $Mode -eq 'MU320'
-if (-not $isMu320 -and ($ActivePtp -or $SelfTest -or $ListAdapters -or $Mu320Args.Count -or
+if (-not $isMu320 -and ($ActivePtp -or (($SelfTest -or $ListAdapters) -and $Mode -ne 'SV') -or $Mu320Args.Count -or
     $PSBoundParameters.ContainsKey('Mu320Transport'))) { throw 'Las opciones PTP requieren -Mode MU320.' }
 if ($SelfTest -and $ListAdapters) { throw 'Elige -SelfTest o -ListAdapters.' }
 $localDiagnostic = $isMu320 -and ($SelfTest -or $ListAdapters -or $Mu320Transport -eq 'Null')
+if ($Mode -eq 'SV' -and ($SelfTest -or $ListAdapters)) { $localDiagnostic = $true }
 if (-not $NoRefresh -and -not $localDiagnostic) {
     Write-Host 'Consultando la direccion actual de Kafka...' -ForegroundColor Cyan
     & (Join-Path $PSScriptRoot 'status.ps1')
@@ -50,7 +52,15 @@ try {
      switch ($Mode) {
          'Mock' {if($Loop){$Duration=0}; $pythonArgs+=@('--dummy-4800','--dummy-duration',"$Duration",'--dummy-scenario',$Scenario,'--dummy-profile',$ThroughputProfile)}
          'Comtrade' {$pythonArgs+=@('--comtrade','--comtrade-rate','4800'); if($File){$pythonArgs+=@('--comtrade-file',$File)}}
-         'SV' {$pythonArgs+=@('--iface',$Interface,'--profile','9-2le')}
+         'SV' {
+             if ($SelfTest) { $pythonArgs += '--self-test'; break }
+             if ($ListAdapters) { $pythonArgs += '--list-ifaces'; break }
+             $pythonArgs+=@('--iface',$Interface,'--profile','9-2le','--require-kafka')
+             if ($AppId) { $pythonArgs+=@('--appid',$AppId) }
+             if ($SvId) { $pythonArgs+=@('--sv-id',$SvId) }
+             if ($DstMac) { $pythonArgs+=@('--dst-mac',$DstMac) }
+             if (-not $Loop -and $PSBoundParameters.ContainsKey('Duration') -and $Duration -gt 0) { $pythonArgs+=@('--duration',"$Duration") }
+         }
          'PCAP' {if(-not $File){throw '-File path is required for PCAP'}; $pythonArgs+=@('--pcap',$File,'--profile','9-2le')}
          'CSV' {if(-not $File){throw '-File path is required for CSV'}; $pythonArgs+=@('--csv',$File,'--csv-rate','4800')}
      }

@@ -1,4 +1,4 @@
-import { bogotaTimestamp } from "./selection.js";
+import { utcTimestamp } from "./selection.js";
 import { ApiClient } from "./api.js";
 
 const PALETTE = [
@@ -40,12 +40,12 @@ function setStatus(text, isError = false) {
 
 function fmtEpochUs(epochUs) {
     const us = Number(epochUs);
-    if (!Number.isFinite(us) || us <= 0) return "sin timestamp";
-    return bogotaTimestamp(us) + " (Colombia)";
+    if (!Number.isFinite(us) || us <= 0) return "timestamp unavailable";
+    return utcTimestamp(us) + " (UTC)";
 }
 
 function modeLabel() {
-    return refs.snapshotMode.value === "avg" ? "Promedio en intervalo" : "Ultimo timestamp";
+    return refs.snapshotMode.value === "avg" ? "Interval average" : "Latest timestamp";
 }
 
 function pickRepresentative(series, mode) {
@@ -198,18 +198,18 @@ function buildSnapshot(result) {
 }
 
 function signalLabel(signal) {
-    if (signal === "voltages") return "Voltajes";
-    if (signal === "currents") return "Corrientes";
+    if (signal === "voltages") return "Voltage";
+    if (signal === "currents") return "Current";
     return signal;
 }
 
 function buildNonZeroSummary(rows) {
     const nonZero = rows.filter((row) => Math.abs(Number(row.amplitude || 0)) > NON_ZERO_EPS);
     if (!nonZero.length) {
-        return `No-cero (>|${NON_ZERO_EPS}|): ninguno`;
+        return `Nonzero orders (>|${NON_ZERO_EPS}|): none`;
     }
 
-    return `No-cero (>|${NON_ZERO_EPS}|): ${nonZero
+    return `Nonzero orders (>|${NON_ZERO_EPS}|): ${nonZero
         .map((row) => `h${row.order}=${Number(row.amplitude).toFixed(6)}`)
         .join(" | ")}`;
 }
@@ -226,7 +226,7 @@ function renderSignalChart(signal, rows, mode, latestEpoch) {
 
     const info = document.createElement("div");
     info.className = "chart-tooltip";
-    info.textContent = `${mode === "avg" ? "Promedio en intervalo" : "Ultimo timestamp"} | t_ref=${fmtEpochUs(latestEpoch)}`;
+    info.textContent = `${mode === "avg" ? "Interval average" : "Latest timestamp"} | t_ref=${fmtEpochUs(latestEpoch)}`;
 
     head.appendChild(title);
     head.appendChild(info);
@@ -294,7 +294,7 @@ function renderBars(snapshot) {
     const currents = snapshot.harmonicsBySignal.get("currents") || [];
 
     if (!voltages.length && !currents.length) {
-        refs.chartHost.innerHTML = '<article class="chart-card"><div class="chart-meta">Sin datos Harmonics para los filtros actuales.</div></article>';
+        refs.chartHost.innerHTML = '<article class="chart-card"><div class="chart-meta">No harmonic data for the selected filters.</div></article>';
         return;
     }
 
@@ -312,7 +312,7 @@ function renderThd(snapshot) {
 
     const entries = Object.entries(snapshot.thdSummary);
     if (!entries.length) {
-        refs.thdPanel.innerHTML = '<article class="chart-card"><div class="chart-meta">THD no disponible en este rango/filtros.</div></article>';
+        refs.thdPanel.innerHTML = '<article class="chart-card"><div class="chart-meta">THD unavailable for the selected interval and filters.</div></article>';
         return;
     }
 

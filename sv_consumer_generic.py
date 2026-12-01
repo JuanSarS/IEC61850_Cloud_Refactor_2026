@@ -60,6 +60,7 @@ import math
 import os
 import uuid
 from zoneinfo import ZoneInfo
+from datetime import timedelta
 import base64
 import json
 import struct
@@ -548,6 +549,8 @@ class KafkaOutput:
         self.samples_captured = 0
         self.samples_delivery_failed = 0
         self.synthetic_dropped = 0
+        self.last_sv_count = {}
+        self.sv_missing = 0
         self.samples_offered = 0
         self.messages_offered = 0
         self.samples_acked = 0
@@ -604,6 +607,7 @@ class KafkaOutput:
             "samples_captured": self.samples_captured, "samples_offered": self.samples_offered,
             "samples_acked": self.samples_acked, "samples_delivery_failed": self.samples_delivery_failed,
             "synthetic_dropped": self.synthetic_dropped,
+            "provisional_missing": self.sv_missing if self.source_name == "sv" else None,
             "kafka_messages_per_s": round((self.messages_offered-self._last_messages)/elapsed, 2),
             "acked_samples_per_s": round((self.samples_acked-self._last_acked)/elapsed, 2),
             "batch_size": self.batch_size, "delivery_errors": self.delivery_errors,
@@ -623,13 +627,25 @@ class KafkaOutput:
 
     def publish(self, obj):
         asdus = obj["sv"]["asdus"]
+        captured = datetime.fromisoformat(obj["capture_time_utc"].replace("Z", "+00:00"))
+        last_counts = {a.get("sv_id"): a.get("smp_cnt") for a in asdus}
         for asdu in asdus:
             decoded = asdu.get("decoded_9_2le", {})
             if not decoded.get("ok"):
                 continue
             channels = {ch["name"]: ch for ch in decoded["channels"]}
-            captured = datetime.fromisoformat(obj["capture_time_utc"].replace("Z", "+00:00"))
-            local = captured.astimezone(ZoneInfo("America/Bogota"))
+            last, count = last_counts[asdu.get("sv_id")], asdu.get("smp_cnt")
+            distance = (last - count) % 4800 if last is not None and count is not None else 0
+            local = (captured - timedelta(seconds=distance / 4800)).astimezone(ZoneInfo("America/Bogota"))
+            origin = "PC_CAPTURE_SV_OFFSET_UNVERIFIED" if distance else "PC_CAPTURE_UNVERIFIED"
+            stream = (obj["ethernet"]["src_mac"], obj["sv"]["appid"], asdu.get("sv_id"))
+            previous = self.last_sv_count.get(stream)
+            if count is not None:
+                if previous is not None:
+                    advance = (count - previous) % 4800
+                    if 1 < advance < 2400:
+                        self.sv_missing += advance - 1
+                self.last_sv_count[stream] = count
             message = {
                 "timeStamp": local.strftime("%Y/%m/%d %H:%M:%S.%f"),
                 "producerSentTime": datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S.%f"),
@@ -638,7 +654,10 @@ class KafkaOutput:
                 "currents": [channels[n]["value"] for n in ("Ia", "Ib", "Ic")],
                 "voltages": [channels[n]["value"] for n in ("Va", "Vb", "Vc")],
                 "source_type": "iec61850_sv", "is_test": False,
+                "timestamp_origin": origin, "timestamp_validated": False,
+                "sample_rate_hz": 4800,
                 "sv_metadata": {
+                    "capture_time_utc": obj["capture_time_utc"],
                     "appid_hex": obj["sv"]["appid_hex"],
                     "sv_id": asdu.get("sv_id"), "dataset": asdu.get("dataset"),
                     "smp_cnt": asdu.get("smp_cnt"), "smp_synch": asdu.get("smp_synch"),
@@ -795,6 +814,8 @@ class Consumer:
                 return
 
             self.accepted += 1
+            if self.sv_id:
+                obj["sv"]["asdus"] = [a for a in obj["sv"]["asdus"] if a.get("sv_id") == self.sv_id]
             self._learn_streams(obj)
             if self.kafka_output:
                 self.kafka_output.publish(obj)
@@ -1011,6 +1032,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--stats-every", type=int, default=1000, help="Print statistics every N accepted frames")
     p.add_argument("--list-ifaces", action="store_true", help="List Scapy interfaces and exit")
     p.add_argument("--self-test", action="store_true", help="Run parser self-tests and exit")
+    p.add_argument("--require-kafka", action="store_true", help="Fail if no broker is configured")
     p.add_argument("--kafka-bootstrap", default=os.getenv("KAFKA_BOOTSTRAP"), help="Kafka host:9093 (optional for SV/PCAP; required for --test/--csv)")
     p.add_argument("--kafka-topic", default=os.getenv("DEFAULT_TOPIC", "CWSproyect"))
     p.add_argument("--include-sv-raw", action="store_true", help="Include full SV decoder output in Kafka messages")
@@ -1033,6 +1055,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_arg_parser().parse_args()
+    if args.require_kafka and not args.kafka_bootstrap:
+        raise SystemExit("Missing KAFKA_BOOTSTRAP for SV publication")
 
     if args.self_test:
         return self_test()
@@ -1042,6 +1066,9 @@ def main() -> int:
             raise SystemExit("Scapy is not installed. Run: pip install scapy")
         for iface in get_if_list():
             print(iface)
+        if os.name == "nt":
+            from scapy.all import conf
+            print(conf.ifaces)
         return 0
 
     if not (args.iface or args.pcap or args.test or args.csv or args.dummy_4800 or args.comtrade):

@@ -1,6 +1,6 @@
 import uPlot from "https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.esm.js";
 
-import { bogotaTimestamp, intervalQuality, medianStep, nsString, quickInterval } from "./selection.js";
+import { utcTimestamp, intervalQuality, medianStep, nsString, quickInterval } from "./selection.js";
 
 const PALETTE = [
   "#0b6aa2",
@@ -22,34 +22,34 @@ function inferGroup(measurement, series) {
 
   const field = series.field;
   const signal = series.tags?.signal;
-  const unit = series.unit || "unidad de origen";
+  const unit = ({"mensajes/s":"messages/s","muestras/s":"samples/s"}[series.unit] || series.unit) || "source units";
 
   if (measurement === "Measurements") {
-    if (field.startsWith("V_")) return `Voltajes (${unit})`;
-    if (field.startsWith("I_")) return `Corrientes (${unit})`;
-    if (field === "latency_ms") return "Latencia (ms)";
+    if (field.startsWith("V_")) return `Voltage (${unit})`;
+    if (field.startsWith("I_")) return `Current (${unit})`;
+    if (field === "latency_ms") return "Latency (ms)";
   }
 
   if (measurement === "ClarkeMeasurements") {
-    if (field.endsWith("_v")) return `Clarke Voltajes (${unit})`;
-    if (field.endsWith("_i")) return `Clarke Corrientes (${unit})`;
-    if (field === "latency_ms") return "Latencia (ms)";
+    if (field.endsWith("_v")) return `Clarke Voltage (${unit})`;
+    if (field.endsWith("_i")) return `Clarke Current (${unit})`;
+    if (field === "latency_ms") return "Latency (ms)";
   }
 
   if (measurement === "HarmonicEstimation") {
-    if (signal) return `Armónicos ${signal}`;
-    return "Harmonics";
-  }
-
-  if (measurement === "Harmonics") {
-    if (signal === "voltages") return "Harmonics Voltajes";
-    if (signal === "currents") return "Harmonics Corrientes";
     if (signal) return `Harmonics ${signal}`;
     return "Harmonics";
   }
 
-  if (measurement === "latency") return "Latencia de consumidores (ms)";
-  if (measurement === "throughput") return `Rendimiento de consumidores (${unit})`;
+  if (measurement === "Harmonics") {
+    if (signal === "voltages") return "Harmonics Voltage";
+    if (signal === "currents") return "Harmonics Current";
+    if (signal) return `Harmonics ${signal}`;
+    return "Harmonics";
+  }
+
+  if (measurement === "latency") return "Consumer latency (ms)";
+  if (measurement === "throughput") return `Consumer throughput (${unit})`;
 
   return "Series";
 }
@@ -114,7 +114,7 @@ function alignGroup(seriesList, originEpoch = null, markGaps = false) {
   };
 }
 
-const fmtEpochUs = bogotaTimestamp;
+const fmtEpochUs = utcTimestamp;
 
 function addPanZoom(plot) {
   const over = plot.root.querySelector(".u-over");
@@ -252,11 +252,11 @@ function formatCursorSummary(plot, idx, maxItems = 5) {
 
 function defaultMetaText(epochList) {
   if (!Array.isArray(epochList) || epochList.length === 0) {
-    return "Sin datos de timestamp | Shift+arrastrar: paneo | Rueda: zoom";
+    return "Timestamp unavailable | Shift-drag to pan | Scroll to zoom";
   }
 
   const lastEpoch = epochList[epochList.length - 1];
-  return `Ultimo timestamp: ${fmtEpochUs(lastEpoch)} | Mueve el cursor sobre la grafica para ver detalle`;
+  return `Latest timestamp: ${fmtEpochUs(lastEpoch)} | Hover over the chart for details`;
 }
 
 function normalizeMeasurePoint(series) {
@@ -355,6 +355,7 @@ export class ChartManager {
   }
 
   _setSelectionData(payload, exact) {
+    this.visibleWindow = null;
     const references = exact ? payload.series.filter(s => s.field !== "latency_ms" && s.epoch_us.length) : [];
     const reference = references.reduce((best, item) => pickLongerSeries(best, item), null);
     if (!reference) {
@@ -371,7 +372,6 @@ export class ChartManager {
     this.selectionStep = medianStep(this.selectionTimes);
     this.selectionTails = new Map(this.selectionTimes.map((ns, i) => [ns, reference.epoch_sub_us_ns?.[i] ?? 0]));
     this.selectionBounds = [this.selectionTimes[0], this.selectionTimes.at(-1) + Math.max(1, this.selectionStep || 1)];
-    this.visibleWindow = null;
     if (changingPoint) this.selectionLocked = false;
     if (!this.selectionLocked || !this.selection) this.selection = quickInterval(this.selectionBounds, null, 12);
     this._selectionChanged();
@@ -472,7 +472,7 @@ export class ChartManager {
   _renderHarmonicBars(payload, mode) {
     const grouped = this._buildHarmonicGroups(payload, mode);
     const activeKeys = new Set(grouped.keys());
-    const modeLabel = mode === "avg" ? "Promedio en intervalo" : "Valor en ultimo instante";
+    const modeLabel = mode === "avg" ? "Interval average" : "Latest value";
     const nonZeroEpsilon = 1e-6;
 
     for (const [groupName, orderMap] of grouped.entries()) {
@@ -515,8 +515,8 @@ export class ChartManager {
         const epoch = Number(entry.epoch || 0);
         return epoch > max ? epoch : max;
       }, 0);
-      const timeLabel = latestEpoch > 0 ? fmtEpochUs(latestEpoch) : "sin timestamp";
-      tooltip.textContent = `Barras verticales por orden | ${modeLabel} | t_ref=${timeLabel}`;
+      const timeLabel = latestEpoch > 0 ? fmtEpochUs(latestEpoch) : "timestamp unavailable";
+      tooltip.textContent = `Harmonic order | ${modeLabel} | t_ref=${timeLabel}`;
 
       const nonZero = entries.filter((entry) => Math.abs(Number(entry.value || 0)) > nonZeroEpsilon);
       const verify = document.createElement("div");
@@ -525,9 +525,9 @@ export class ChartManager {
         const list = nonZero
           .map((entry) => `h${entry.order}=${Number(entry.value).toFixed(6)}`)
           .join(" | ");
-        verify.textContent = `No-cero (>|${nonZeroEpsilon}|): ${list}`;
+        verify.textContent = `Nonzero orders (>|${nonZeroEpsilon}|): ${list}`;
       } else {
-        verify.textContent = `No-cero (>|${nonZeroEpsilon}|): ninguno`;
+        verify.textContent = `Nonzero orders (>|${nonZeroEpsilon}|): none`;
       }
 
       head.appendChild(title);
@@ -606,7 +606,7 @@ export class ChartManager {
       if (!this.charts.has(key)) {
         const card = document.createElement("article");
         card.className = "chart-card";
-        card.textContent = "Plano alpha-beta deshabilitado en resumen agregado. Seleccione Raw y una ventana corta para reconstruir la trayectoria.";
+        card.textContent = "The alpha–beta plane requires raw samples. Select Raw and a short time window.";
         this.container.appendChild(card);
         this.charts.set(key, { card });
       }
@@ -614,14 +614,14 @@ export class ChartManager {
     }
     const buckets = new Map();
     for (const series of seriesList) {
-      const mp = normalizeMeasurePoint(series) || "(sin MeasurePoint)";
+      const mp = normalizeMeasurePoint(series) || "(unknown MeasurePoint)";
       if (!buckets.has(mp)) buckets.set(mp, {});
       buckets.get(mp)[series.field] = pickLongerSeries(buckets.get(mp)[series.field], series);
     }
     for (const [mp, bucket] of buckets) {
-      for (const [kind, ax, by] of [["Voltajes", "alpha_v", "beta_v"], ["Corrientes", "alpha_i", "beta_i"]]) {
+      for (const [kind, ax, by] of [["Voltage", "alpha_v", "beta_v"], ["Current", "alpha_i", "beta_i"]]) {
         if (!bucket[ax] || !bucket[by]) continue;
-        const key = `Plano AB ${kind} (MP=${mp})`;
+        const key = `Clarke α–β plane ${kind} (MP=${mp})`;
         activeKeys.add(key);
         const y = new Map(bucket[by].epoch_us.map((t, i) => [t, bucket[by].values[i]]));
         const points = [];
@@ -638,7 +638,7 @@ export class ChartManager {
           const meta = document.createElement("div"); meta.className = "chart-meta plane-meta";
           const canvas = document.createElement("canvas"); canvas.className = "clarke-canvas";
           const legend = document.createElement("p"); legend.className = "plane-legend";
-          legend.textContent = "Verde: primera muestra \u00b7 Naranja: \u00faltima muestra.";
+          legend.textContent = "Green: first sample · Orange: last sample.";
           card.append(title, meta, canvas, legend);
           this.container.appendChild(card);
           chart = {card, plane: true, points: [], meta, canvas};
@@ -650,7 +650,7 @@ export class ChartManager {
         }
         chart.points = points;
         chart.step = medianStep(points.map(p => p.t));
-        chart.unit = bucket[ax].unit || "unidad de origen";
+        chart.unit = bucket[ax].unit || "source units";
         chart.refresh();
       }
     }
@@ -663,9 +663,9 @@ export class ChartManager {
     const visible = interval ? points.filter(p => interval[0] <= p.t && p.t < interval[1]) : [];
     const threshold = chart.step ? chart.step * 1.5 : Infinity;
     const gaps = visible.filter((p, i) => i > 0 && p.t - visible[i-1].t > threshold).length;
-    const scope = all ? "Intervalo visible" : "Intervalo A–B";
-    meta.textContent = `${scope} · ${visible.length} pares · saltos ${gaps} · escala 1:1 (${chart.unit})` +
-      (visible.length ? ` · ${fmtEpochUs(visible[0].t)} a ${fmtEpochUs(visible.at(-1).t)}` : " · Sin pares simultáneos");
+    const scope = all ? "Visible interval" : "A–B interval";
+    meta.textContent = `${scope} · ${visible.length} pairs · gaps ${gaps} · 1:1 scale (${chart.unit})` +
+      (visible.length ? ` · ${fmtEpochUs(visible[0].t)} to ${fmtEpochUs(visible.at(-1).t)}` : " · No simultaneous pairs");
     const rect = canvas.getBoundingClientRect();
     const size = Math.max(140, Math.floor(Math.min(rect.width || 420, 520)));
     const dpr = window.devicePixelRatio || 1;
@@ -691,7 +691,7 @@ export class ChartManager {
       ctx.textAlign="right";ctx.fillText(v.toPrecision(3),pad-5,y(v)+4);
     }
     ctx.fillStyle="#17212b";ctx.textAlign="center";ctx.fillText(`α (${chart.unit})`,center,size-8);ctx.fillText(`β (${chart.unit})`,center,18);
-    if (visible.length < 2) {ctx.fillText("Datos insuficientes",center,center-12);return;}
+    if (visible.length < 2) {ctx.fillText("Insufficient data",center,center-12);return;}
     ctx.strokeStyle="#0b6aa2";ctx.lineWidth=1.3;ctx.beginPath();
     for (let i=0;i<visible.length;i++) {
       const p=visible[i];
@@ -782,19 +782,19 @@ export class ChartManager {
 
       const fitYBtn = document.createElement("button");
       fitYBtn.type = "button";
-      fitYBtn.textContent = "Ajustar Y";
+      fitYBtn.textContent = "Fit Y";
 
       const legendBtn = document.createElement("button");
       legendBtn.type = "button";
-      legendBtn.textContent = "Ocultar leyenda";
+      legendBtn.textContent = "Hide legend";
 
       const tallerBtn = document.createElement("button");
       tallerBtn.type = "button";
-      tallerBtn.textContent = "+ Alto";
+      tallerBtn.textContent = "Taller";
 
       const shorterBtn = document.createElement("button");
       shorterBtn.type = "button";
-      shorterBtn.textContent = "- Alto";
+      shorterBtn.textContent = "Shorter";
 
       actions.appendChild(resetXBtn);
       actions.appendChild(fitYBtn);
@@ -844,7 +844,7 @@ export class ChartManager {
         axes: [
           {
             space: 125,
-            label: this.options.timeAxis === "utc" ? "Hora de Colombia" : `Tiempo relativo (${this.options.timeAxis})`,
+            label: this.options.timeAxis === "utc" ? "Time (UTC)" : `Relative time (${this.options.timeAxis})`,
             values: (u, splits) => splits.map(v => {
               if (this.options.timeAxis === "utc") {
                 const ts = fmtEpochUs(Math.round((u.__origin ?? aligned.origin) + v), null, true);
@@ -888,7 +888,7 @@ export class ChartManager {
             u.ctx.restore();
           }],
           setScale: [(u, key) => {
-            if (exact && key === "x" && u.__origin != null && !u.__updatingData) {
+            if (key === "x" && u.__origin != null && !u.__updatingData) {
               this.visibleWindow = [Math.round(u.__origin + u.scales.x.min), Math.round(u.__origin + u.scales.x.max + 1)];
               for (const chart of this.charts.values()) if (chart.plane && this.options.clarkeView === "all") chart.refresh();
             }
@@ -904,7 +904,7 @@ export class ChartManager {
               if (epochUs == null) return;
               const relUs = u.data[0][idx];
               const summary = formatCursorSummary(u, idx);
-              tooltip.textContent = `${fmtEpochUs(epochUs, this.selectionTails.get(epochUs) ?? null)} | t_rel=${(relUs/1000).toFixed(3)} ms${summary ? ` | ${summary}` : " | Sin muestra en este instante"}`;
+              tooltip.textContent = `${fmtEpochUs(epochUs, this.selectionTails.get(epochUs) ?? null)} | t_rel=${(relUs/1000).toFixed(3)} ms${summary ? ` | ${summary}` : " | No sample at this time"}`;
 
             },
           ],
@@ -934,7 +934,7 @@ export class ChartManager {
       legendBtn.addEventListener("click", () => {
         legendVisible = !legendVisible;
         setLegendVisible(plot, legendVisible);
-        legendBtn.textContent = legendVisible ? "Ocultar leyenda" : "Mostrar leyenda";
+        legendBtn.textContent = legendVisible ? "Hide legend" : "Show legend";
       });
 
       tallerBtn.addEventListener("click", () => {
@@ -954,6 +954,7 @@ export class ChartManager {
       });
 
       const resize = new ResizeObserver(() => {
+        if (!card.clientWidth) return;
         const width = Math.max(180, card.clientWidth - 24);
         if (width !== plot.width) plot.setSize({ width, height: chartHeight });
       });

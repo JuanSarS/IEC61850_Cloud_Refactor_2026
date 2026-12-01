@@ -1,7 +1,8 @@
 import { ApiClient } from "./api.js?v=20261127-analysis";
 import { ChartManager } from "./chart_manager.js?v=20261127-analysis";
 
-import { bogotaInput, bogotaTimestamp } from "./selection.js";
+import { bogotaInput, utcTimestamp } from "./selection.js";
+import { capture, dates, persist, safeName } from "./evidence.js";
 
 const STORAGE_KEY = "cws_ts_viewer_state_v3";
 
@@ -53,21 +54,25 @@ chartManager.onSelection = (selection, locked) => {
     return;
   }
   const duration = (selection.end - selection.start) / 1000;
-  const quality = selection.coverage == null ? "cadencia sin estimar" :
-    `${(selection.coverage * 100).toFixed(1)}% de cobertura estimada · ${selection.gaps} saltos`;
-  refs.selectionText.textContent = `A ${bogotaTimestamp(selection.start, selection.startTail)} · ` +
-    `B ${bogotaTimestamp(selection.end, selection.endTail)} (Colombia) · ` +
-    `Δ ${duration.toFixed(3)} ms · ${selection.selected.length} muestras ${selection.point || ""} · ` +
-    `${selection.cycles.toFixed(2)} ciclos a 60 Hz · ${quality}`;
+  const quality = selection.coverage == null ? "cadence unavailable" :
+    `${(selection.coverage * 100).toFixed(1)}% estimated coverage · ${selection.gaps} gaps`;
+  refs.selectionText.textContent = `A ${utcTimestamp(selection.start, selection.startTail)} · ` +
+    `B ${utcTimestamp(selection.end, selection.endTail)} (UTC) · ` +
+    `Δ ${duration.toFixed(3)} ms · ${selection.selected.length} samples ${selection.point || ""} · ` +
+    `${selection.cycles.toFixed(2)} cycles at 60 Hz · ${quality}`;
 };
 const api = new ApiClient(() => refs.apiBase.value.trim().replace(/\/$/, ""));
 
 let schemaCache = null;
 let refreshTimer = null;
 let queryInProgress = false;
+let exporting = false;
+let pendingHarmonics = null;
 let schemaInProgress = false;
 let currentView = "wave";
 let nextStoredRefresh = 0;
+let displayedQuery = null;
+const spectrumQueries = {};
 const harmonicResults = {calculated: null, stored: null};
 const analysis = Object.fromEntries([
   "harmonicPanel", "harmonicPoint", "harmonicSignal", "harmonicPhase", "storedScope", "storedScopeWrap",
@@ -320,9 +325,10 @@ async function loadAndRender(automatic = false) {
     const identity = JSON.stringify(payload);
     setStatus("Consultando InfluxDB…");
     const result = await api.querySeries(payload);
-    if (currentView !== "wave" || (automatic && chartManager.selectionLocked) ||
+    if (exporting || currentView !== "wave" || (automatic && chartManager.selectionLocked) ||
         JSON.stringify(buildPayload()) !== identity) return;
     chartManager.render(result, viewOptions());
+    displayedQuery = payload;
     renderStats(result);
     setStatus(result.points === 0 ? "Sin datos en el intervalo." :
       `${result.series_count} series · ${result.points} puntos${result.aggregate.applied ? " · Resumen agregado" : ""}`);
@@ -360,35 +366,35 @@ function setHarmonicPoints(schema) {
 
 function formatNs(ns) {
   const exact = BigInt(ns);
-  return bogotaTimestamp(Number(exact / 1000n), Number(exact % 1000n));
+  return utcTimestamp(Number(exact / 1000n), Number(exact % 1000n));
 }
 
-function renderSpectrum() {
-  const host = analysis.harmonicResult;
+function renderSpectrum(event, snapshot) {
+  const host = snapshot?.host ?? analysis.harmonicResult;
   host.replaceChildren();
-  const result = harmonicResults[currentView];
-  if (!result || result.measure_point !== analysis.harmonicPoint.value) return;
+  const result = snapshot?.result ?? harmonicResults[currentView];
+  if (!result || (!snapshot && result.measure_point !== analysis.harmonicPoint.value)) return;
   const window = result.window;
-  const channel = result.channels.find(c => c.signal === analysis.harmonicSignal.value && c.phase === analysis.harmonicPhase.value);
+  const channel = snapshot?.channel ?? result.channels.find(c => c.signal === analysis.harmonicSignal.value && c.phase === analysis.harmonicPhase.value);
   if (!channel) return;
   const details = document.createElement("div");
   details.className = `chart-meta quality-${window.quality}`;
-  const qualityLabel = {valid: "válida", degraded: "degradada", invalid: "inválida"}[window.quality];
-  const age = currentView === "stored" ? (Date.now() - Number(BigInt(window.end_ns) / 1000000n)) / 1000 : null;
+  const qualityLabel = window.quality;
+  const age = (snapshot?.view ?? currentView) === "stored" ? (Date.now() - Number(BigInt(window.end_ns) / 1000000n)) / 1000 : null;
   const labels = [
-    `${result.measure_point} · ${channel.signal === "voltages" ? "Tensión" : "Corriente"} ${channel.phase}`,
-    `A ${formatNs(window.start_ns)} · B ${formatNs(window.end_ns)} (Colombia)`,
+    `${result.measure_point} · ${channel.signal === "voltages" ? "Voltage" : "Current"} ${channel.phase}`,
+    `A ${formatNs(window.start_ns)} · B ${formatNs(window.end_ns)} (UTC)`,
     `THD ${channel.thd_percent == null ? "—" : channel.thd_percent.toFixed(3) + "%"} · ` +
-      `f₀ nominal ${window.f0_hz ?? 60} Hz · observada ${window.observed_f0_hz?.toFixed(3) ?? "—"} Hz`,
-    `Muestras ${window.received_samples ?? "—"} recibidas / ${window.expected_samples ?? "—"} esperadas · ` +
-      `fₛ ${window.sampling_hz?.toFixed(2) ?? "—"} Hz · cobertura ${window.coverage == null ? "—" : (100 * window.coverage).toFixed(1) + "%"}`,
-    `Calidad ${qualityLabel} · ${window.method}${window.quality_reasons?.length ? " · " + window.quality_reasons.join(", ") : ""}`,
+      `f₀ nominal ${window.f0_hz ?? 60} Hz · observed ${window.observed_f0_hz?.toFixed(3) ?? "—"} Hz`,
+    `Samples: ${window.received_samples ?? "—"} received / ${window.expected_samples ?? "—"} expected · ` +
+      `fₛ ${window.sampling_hz?.toFixed(2) ?? "—"} Hz · coverage ${window.coverage == null ? "—" : (100 * window.coverage).toFixed(1) + "%"}`,
+    `Quality: ${qualityLabel} · ${window.method}${window.quality_reasons?.length ? " · " + window.quality_reasons.join(", ") : ""}`,
   ];
-  if (age !== null) labels.push(`Antigüedad del espectro ${age.toFixed(1)} s`);
+  if (age !== null) labels.push(`Spectrum age ${age.toFixed(1)} s`);
   details.append(...labels.map(text => Object.assign(document.createElement("div"), {textContent: text})));
   host.append(details);
   const percent = analysis.harmonicScale.value === "percent";
-  const unit = percent ? "%" : channel.unit || "unidad de origen";
+  const unit = percent ? "%" : channel.unit || "source units";
   const rows = channel.orders.filter(row => (!analysis.hideFundamental.checked || row[0] !== 1) &&
     Number.isFinite(row[percent ? 3 : 1]));
   if (!rows.length) return;
@@ -397,15 +403,15 @@ function renderSpectrum() {
   const bars = document.createElement("div");
   bars.className = "harmonic-axis";
   bars.setAttribute("role", "img");
-  bars.setAttribute("aria-label", `Espectro ${percent ? "porcentual" : "RMS"} de ${channel.phase}, ${unit}`);
+  bars.setAttribute("aria-label", `${percent ? "Percentage" : "RMS"} spectrum, phase ${channel.phase}, ${unit}`);
   const maximum = Math.max(1e-12, ...rows.map(row => row[percent ? 3 : 1]));
   for (const row of rows) {
     const [order, rms, phase, ratio] = row;
     const value = percent ? ratio : rms;
     const col = document.createElement("div");
     col.className = "harmonic-col";
-    col.title = `H${order} · RMS ${rms.toPrecision(5)} ${channel.unit || "unidad de origen"} · ` +
-      `${ratio?.toFixed(2) ?? "—"}% · fase ${phase?.toFixed(1) ?? "—"}°`;
+    col.title = `H${order} · RMS ${rms.toPrecision(5)} ${channel.unit || "source units"} · ` +
+      `${ratio?.toFixed(2) ?? "—"}% · phase ${phase?.toFixed(1) ?? "—"}°`;
     const track = document.createElement("div");
     track.className = "harmonic-col-track";
     const fill = document.createElement("div");
@@ -444,11 +450,13 @@ async function runHarmonics() {
   nextStoredRefresh = Date.now() + 5000;
   harmonicStatus("Consultando…");
   try {
-    const result = await api.queryHarmonics(view === "calculated" ? "calculate" : "stored", payload);
+    pendingHarmonics = api.queryHarmonics(view === "calculated" ? "calculate" : "stored", payload);
+    const result = await pendingHarmonics;
     if (currentView !== view || analysis.harmonicPoint.value !== mp ||
         (view === "stored" && scope !== analysis.storedScope.value)) return;
     if (result.status === "ok") {
       harmonicResults[view] = result;
+      spectrumQueries[view] = JSON.stringify(payload);
       harmonicStatus(view === "stored" ? "Espectro recuperado." : "Cálculo completado.");
     } else {
       const previous = harmonicResults[view];
@@ -463,6 +471,7 @@ async function runHarmonics() {
   } finally {
     queryInProgress = false;
     analysis.harmonicRun.disabled = false;
+    pendingHarmonics = null;
   }
 }
 
@@ -646,3 +655,170 @@ async function boot() {
 boot().catch((err) => {
   setStatus(err.message, true);
 });
+
+const evidenceButton = document.querySelector("#saveEvidence");
+const evidenceStatus = document.querySelector("#evidenceStatus");
+evidenceButton.onclick = async () => {
+  if (exporting || schemaInProgress) {
+    evidenceStatus.textContent = "Espera a que termine la consulta actual.";
+    return;
+  }
+  const mp = currentView === "wave" ? refs.measurePoint.value : analysis.harmonicPoint.value;
+  const wave = chartManager.lastPayload;
+  const exportDates = dates();
+  if (!mp || !wave?.window || !displayedQuery) {
+    evidenceStatus.textContent = "Selecciona un MeasurePoint y carga un intervalo en Series y Clarke.";
+    return;
+  }
+  clearInterval(refreshTimer);
+  exporting = true;
+  const main = document.querySelector("main");
+  main.inert = true;
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-20000px;top:0;width:1100px;background:white";
+  document.body.append(host);
+  try {
+    evidenceStatus.textContent = "Preparando evidencias";
+    if (pendingHarmonics) await pendingHarmonics.catch(()=>null);
+    const plot = [...chartManager.charts.values()].find(chart=>chart.plot)?.plot;
+    const interval = chartManager.visibleWindow ?? (plot && Number.isFinite(plot.scales.x.min)
+      ? [Math.round(plot.__origin+plot.scales.x.min), Math.round(plot.__origin+plot.scales.x.max)+1]
+      : [wave.window.start_epoch_us,wave.window.end_epoch_us]);
+    if (!interval.every(Number.isSafeInteger)) throw Error("Intervalo absoluto no disponible");
+    const selection = chartManager.selectionInfo();
+    const ab = selection?.point === mp ? {start_ns:selection.startNs,end_ns:selection.endNs} : null;
+    const meta = {...exportDates,MeasurePoint:mp,visible_start_us:interval[0],visible_end_us:interval[1],
+      duration_us:interval[1]-interval[0], cursors:ab, mode:displayedQuery.mode, nominal_hz:60,
+      nominal_sampling_hz:4800, view:viewOptions(), series:{}, spectra:{}, images:[], omitted:[]};
+    meta.chart_settings = {};
+    const labels = [mp+" · "+displayedQuery.mode+" · 60 Hz",
+      "Visible interval (UTC): "+utcTimestamp(interval[0])+" — "+utcTimestamp(interval[1]),
+      ab ? "A "+formatNs(ab.start_ns)+" · B "+formatNs(ab.end_ns)+" · Δ "+((selection.end-selection.start)/1000)+" ms" : "No A–B selection"];
+    if (ab && plot) labels.push("Time from series origin · A "+((selection.start-plot.__origin)/1000)+" ms · B "+((selection.end-plot.__origin)/1000)+" ms");
+    const images = {};
+    const omit = (chart,reason) => meta.omitted.push({chart,status:"NO DATA",reason});
+    const add = (title,element) => {
+      const name = String(meta.images.length+1).padStart(2,"0")+"_"+safeName(title)+".png";
+      images[name] = capture(element,[title,...labels]);
+      meta.images.push(name);
+    };
+    evidenceStatus.textContent = "Generando gráficas";
+    const legacyViews = ["HarmonicEstimation","Harmonics"].filter(name => schemaCache.measurements[name]);
+    for (const measurement of new Set(["Measurements","ClarkeMeasurements","latency","throughput",wave.measurement,...legacyViews])) {
+      const manager = new ChartManager(host);
+      try {
+        const def = schemaCache.measurements[measurement];
+        if (!def) throw Error("Medición ausente del catálogo");
+        const active = measurement === wave.measurement;
+        const scoped = def.expected_tags?.includes("MeasurePoint");
+        const fields = legacyViews.includes(measurement) ? ["amplitude"] : def.expected_fields;
+        const query = {...displayedQuery,measurement,fields:active ? displayedQuery.fields : fields,
+          filters:{...(active ? displayedQuery.filters : {}), ...(scoped ? {MeasurePoint:mp} : {})},
+          start:String(BigInt(interval[0])*1000n),stop:String(BigInt(interval[1])*1000n)};
+        const reuse = active && (!scoped || wave.series.every(s=>s.tags?.MeasurePoint===mp));
+        let result = reuse ? wave : await api.querySeries(query);
+        if (active && ["Measurements","ClarkeMeasurements"].includes(measurement)) {
+          const groups = measurement === "Measurements"
+            ? [["V_PhaseA","V_PhaseB","V_PhaseC"],["I_PhaseA","I_PhaseB","I_PhaseC"]]
+            : [["alpha_v","beta_v","zero_v"],["alpha_i","beta_i","zero_i"]];
+          const extra = groups.filter(group=>!group.some(f=>query.fields.includes(f))).flat();
+          if (measurement === "ClarkeMeasurements" && result.aggregate?.waveform_exact) {
+            for (const f of ["alpha_v","beta_v","alpha_i","beta_i"]) {
+              if (!query.fields.includes(f) && !extra.includes(f)) extra.push(f);
+            }
+          }
+          if (extra.length) {
+            try {
+              const supplement = await api.querySeries({...query,fields:extra});
+              result = {...result,series:[...result.series,...supplement.series]};
+              query.fields = [...query.fields,...extra];
+            } catch (error) { omit(extra.join(", "),error.message); }
+          }
+        }
+        if (!result.series?.length) throw Error("Sin series en el intervalo");
+        if (["Harmonics","HarmonicEstimation"].includes(measurement)) {
+          const timestamps = new Set(result.series.flatMap(s=>s.epoch_us.map((t,i)=>String(t)+"/"+(s.epoch_sub_us_ns?.[i] ?? 0))));
+          if (timestamps.size !== 1) throw Error("Órdenes de ventanas distintas; consultar el espectro almacenado");
+        }
+        meta.series[measurement] = {aggregate:result.aggregate,scope:scoped ? mp : "consumidores",
+          channels:result.series.map(({field,unit,tags,cadence})=>({field,unit,tags,cadence,
+            estimated_sampling_hz:cadence?.median_interval_us > 0 ? 1e6/cadence.median_interval_us : null}))};
+        for (const field of query.fields) {
+          if (!result.series.some(s=>s.field===field)) omit(measurement+" · "+field,"Campo sin datos");
+        }
+        if (measurement === "ClarkeMeasurements" && result.aggregate?.waveform_exact) {
+          for (const suffix of ["v","i"]) {
+            if (!["alpha_","beta_"].every(prefix=>result.series.some(s=>s.field===prefix+suffix))) {
+              omit("Plano Clarke "+suffix,"Faltan componentes alfa o beta");
+            }
+          }
+        }
+        manager.render(result,meta.view);
+        manager.selection = ab ? [selection.start,selection.end] : null;
+        manager.visibleWindow = interval;
+        await new Promise(requestAnimationFrame);
+        for (const [title,chart] of manager.charts) {
+          const original = reuse && chartManager.charts.get(title)?.plot;
+          if (chart.plot && original) {
+            chart.plot.setSize({width:chart.plot.width,height:Math.round(chart.plot.width*original.height/original.width)});
+            for (const key of ["x","y"]) {
+              const {min,max} = original.scales[key];
+              if (Number.isFinite(min) && max>min) chart.plot.setScale(key,{min,max});
+            }
+            chart.plot.series.slice(1).forEach((s,i)=>{
+              const prior = original.series.find(source=>source.label===s.label);
+              chart.plot.setSeries(i+1,{show:prior?.show ?? false});
+            });
+          }
+          chart.plot?.redraw();
+          if (chart.plot) await new Promise(requestAnimationFrame);
+          manager.visibleWindow = interval;
+          chart.refresh?.();
+          if (chart.plot) {
+            meta.chart_settings[measurement+"/"+title] = {
+              axes:Object.fromEntries(Object.entries(chart.plot.scales).map(([key,s])=>[key,[s.min,s.max]])),
+              channels:chart.plot.series.slice(1).filter(s=>s.show).map(s=>s.label),
+              relative_origin_us:chart.plot.__origin
+            };
+          }
+          if (!chart.card.querySelector("canvas,.harmonic-bars") || (chart.plane && !chart.points.some(p=>p.t >= (meta.view.clarkeView==="all"?interval[0]:selection?.start) && p.t <= (meta.view.clarkeView==="all"?interval[1]:selection?.end)))) {
+            omit(title,chart.meta?.textContent || "Sin datos representables"); continue;
+          }
+          add(title,chart.card);
+        }
+      } catch (error) { omit(measurement,error.message); }
+      finally { manager.clear(); host.replaceChildren(); }
+    }
+    host.className = "export-spectrum";
+    for (const view of ["calculated","stored"]) {
+      try {
+        const query = {measure_point:mp};
+        if (view==="stored") query.scope = analysis.storedScope.value;
+        if (view==="calculated" || query.scope==="selection") {
+          if (!ab) throw Error("Falta A–B del punto seleccionado");
+          Object.assign(query,ab);
+        } else if (query.scope==="historical") {
+          query.timestamp_ns = bogotaInput(analysis.harmonicHistory.value);
+          if (!query.timestamp_ns) throw Error("Falta fecha histórica");
+        }
+        const useDisplayed = query.scope !== "latest" || currentView === "stored";
+        const cached = useDisplayed && spectrumQueries[view]===JSON.stringify(query) && harmonicResults[view];
+        const result = cached || await api.queryHarmonics(view==="stored"?"stored":"calculate",query);
+        if (result.status!=="ok") throw Error("Sin espectro completo");
+        meta.spectra[view] = {query,window:result.window,scale:analysis.harmonicScale.value,
+          hide_fundamental:analysis.hideFundamental.checked,channels:[]};
+        for (const channel of result.channels) {
+          const title = [view,channel.signal,channel.phase].join("_");
+          renderSpectrum(null,{host,result,view,channel});
+          if (!host.querySelector(".harmonic-col")) { omit(title,"Sin órdenes visibles"); continue; }
+          add(title+" ("+(analysis.harmonicScale.value==="percent"?"%":channel.unit || "source units")+")",host);
+          meta.spectra[view].channels.push({signal:channel.signal,phase:channel.phase,unit:channel.unit,thd_percent:channel.thd_percent});
+        }
+      } catch (error) { omit(view,error.message); }
+    }
+    evidenceStatus.textContent = "Guardando archivos";
+    const path = await persist(meta,images);
+    evidenceStatus.textContent = (meta.omitted.length?"Exportación parcial":"Exportación completada")+" · "+meta.images.length+" imágenes · "+path;
+  } catch (error) { evidenceStatus.textContent = error.message; }
+  finally { host.remove(); main.inert=false; exporting=false; setupAutoRefresh(); }
+};

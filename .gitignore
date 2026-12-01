@@ -17,3 +17,6 @@ monitor/state/
 mu320_pendientes.jsonl
 mu320_reporte.json
 evidencia-lab/
+/outputs/
+*.evidence-tmp
+metrics*.ndjson

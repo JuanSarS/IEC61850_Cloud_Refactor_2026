@@ -321,10 +321,10 @@ button:hover {
 #selectionText { line-height: 1.6; overflow-wrap: anywhere; }
 #unlockCursor[aria-pressed="true"] { background: #0f766e; border-color: #0f766e; color: #fff; }
 #harmonicStatus, #statusText { overflow-wrap: anywhere; min-width: 0; }
-#harmonicResult .chart-meta { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-#harmonicResult .harmonic-axis { min-height: 230px; }
-#harmonicResult .harmonic-col { width: 36px; }
-#harmonicResult .harmonic-col-track { height: 160px; width: 20px; }
+:is(#harmonicResult,.export-spectrum) .chart-meta { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+:is(#harmonicResult,.export-spectrum) .harmonic-axis { min-height: 230px; }
+:is(#harmonicResult,.export-spectrum) .harmonic-col { width: 36px; }
+:is(#harmonicResult,.export-spectrum) .harmonic-col-track { height: 160px; width: 20px; }
 .quality-invalid { color: #b91c1c; }
 .quality-degraded { color: #854d0e; }
 @media (max-width: 480px) {

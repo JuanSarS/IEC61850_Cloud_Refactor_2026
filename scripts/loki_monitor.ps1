@@ -8,6 +8,7 @@ param(
     [ValidateRange(5,300)][int]$ActivityStaleSeconds = 15,
     [ValidateRange(0,86400)][int]$DurationSeconds = 0,
     [string]$ExportPath = '',
+    [string]$StopFile = '',
     [switch]$Once
 )
 $ErrorActionPreference = 'Stop'
@@ -127,6 +128,7 @@ function Table($Values) {
 }
 
 do {
+    if ($StopFile -and (Test-Path -LiteralPath $StopFile)) { break }
     $elapsed = $clock.Elapsed.TotalSeconds
     $due = @($jobs | Where-Object { $_.Next -le $elapsed })
     if (-not $due.Count) { if ($DurationSeconds -and $elapsed -ge $DurationSeconds) { break }; Start-Sleep -Seconds 1; continue }

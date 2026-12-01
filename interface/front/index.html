@@ -19,6 +19,8 @@
         <button type="button" data-view="calculated" aria-pressed="false">Armónicos calculados</button>
         <button type="button" data-view="stored" aria-pressed="false">Armónicos almacenados</button>
       </nav>
+      <button type="button" id="saveEvidence">Guardar evidencias</button>
+      <output id="evidenceStatus" aria-live="polite"></output>
     </header>
 
     <section class="panel controls" id="controls">
@@ -54,12 +56,12 @@
         </label>
 
         <label>
-          Inicio (Colombia)
+          Inicio (UTC−05:00)
           <input id="startTime" type="datetime-local" step="0.001" disabled />
         </label>
 
         <label>
-          Fin (Colombia)
+          Fin (UTC−05:00)
           <input id="stopTime" type="datetime-local" step="0.001" disabled />
         </label>
 
@@ -104,7 +106,7 @@
         </label>
         <label>Eje temporal
           <select id="timeAxis">
-            <option value="utc" selected>Hora de Colombia</option>
+            <option value="utc" selected>Time (UTC)</option>
             <option value="ms">Relativo (ms)</option>
             <option value="s">Relativo (s)</option>
           </select>
@@ -162,7 +164,7 @@
         <label id="storedScopeWrap">Espectro almacenado
           <select id="storedScope"><option value="latest">Último completo</option><option value="selection">Intervalo A–B</option><option value="historical">Fecha y hora históricas</option></select>
         </label>
-        <label id="historyWrap" hidden>Fecha y hora (Colombia)
+        <label id="historyWrap" hidden>Fecha y hora (UTC−05:00)
           <input id="harmonicHistory" type="datetime-local" step="0.001">
         </label>
         <label>Escala de barras <select id="harmonicScale"><option value="rms">Amplitud RMS</option><option value="percent">% de la fundamental</option></select></label>

@@ -18,9 +18,11 @@ def _catalog():
     fields = {
         "Measurements": ["V_PhaseA", "V_PhaseB", "V_PhaseC", "I_PhaseA", "I_PhaseB", "I_PhaseC"],
         "ClarkeMeasurements": ["alpha_v", "beta_v", "zero_v", "alpha_i", "beta_i", "zero_i"],
+        "latency": ["latency_ms"],
+        "throughput": ["samples_per_sec", "messages_per_sec"],
     }
     return {"measurements": {
-        name: {"expected_fields": available, "expected_tags": ["MeasurePoint"],
+        name: {"expected_fields": available, "expected_tags": ["MeasurePoint"] if name not in {"latency","throughput"} else ["consumer"],
                "discovered_tag_values": {"MeasurePoint": [MP]},
                "default_view": {"default_fields": available}}
         for name, available in fields.items()
@@ -45,7 +47,8 @@ def _wave(payload, epoch):
                            values=values, cadence={"median_interval_us": 208.333, "gaps_gt_1_5_nominal": 0}))
     return dict(measurement=payload["measurement"], series=series, series_count=len(series),
                 points=len(series)*len(timestamps), aggregate={"waveform_exact": True, "applied": False},
-                window={"origin_epoch_us": epoch}, stats={"query_ms": 4, "response_kb": 110})
+                window={"origin_epoch_us": epoch, "start_epoch_us": epoch, "end_epoch_us": timestamps[-1]+208},
+                stats={"query_ms": 4, "response_kb": 110})
 
 
 def _spectrum(start, end):
@@ -77,6 +80,7 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
     epoch = time.time_ns() // 1000 - 400_000
     request_log = []
     errors = []
+    missing = set()
 
     def serve(route):
         from urllib.parse import urlsplit
@@ -93,7 +97,13 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         elif path == "/api/v1/series/query":
             payload = route.request.post_data_json
             request_log.append(("series", payload))
-            route.fulfill(json=_wave(payload, epoch))
+            result = _wave(payload, epoch)
+            if payload["measurement"] in missing:
+                result.update(series=[], points=0, series_count=0)
+            if payload["measurement"] in ("latency","throughput"):
+                for series in result["series"]:
+                    series.update(tags={"consumer":"storage"}, unit={"latency_ms":"ms","samples_per_sec":"muestras/s","messages_per_sec":"mensajes/s"}[series["field"]])
+            route.fulfill(json=result)
         elif path == "/api/v1/harmonics/calculate":
             payload = route.request.post_data_json
             request_log.append(("calculate", payload))
@@ -126,7 +136,7 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         page.route("**/*", serve)
         page.goto("http://lab.local/", wait_until="domcontentloaded")
         page.locator(".u-over").first.wait_for()
-        assert "Colombia" in page.locator("#selectionText").inner_text()
+        assert "UTC" in page.locator("#selectionText").inner_text()
         page.select_option("#autoRefresh", "off")
         page.locator('[data-cycles="6"]').click()
         assert "6.00" in page.locator("#selectionText").inner_text()
@@ -148,11 +158,11 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         page.locator(".clarke-canvas").nth(1).wait_for(timeout=10000)
         assert page.locator(".clarke-canvas").count() == 2
         planes = page.locator(".plane-card .plane-meta")
-        assert all("escala 1:1" in planes.nth(i).inner_text() for i in range(2))
+        assert all("1:1 scale" in planes.nth(i).inner_text() for i in range(2))
         assert all(chr(0xB7) in planes.nth(i).inner_text() for i in range(2))
         assert "A" in planes.nth(1).inner_text()
         page.select_option("#clarkeView", "all")
-        assert "Intervalo visible" in planes.first.inner_text()
+        assert "Visible interval" in planes.first.inner_text()
         assert "1200" in planes.first.inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         if evidence:
@@ -169,7 +179,7 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         assert page.get_by_text("H1", exact=True).count() == 0
         page.select_option("#harmonicSignal", "currents")
         page.select_option("#harmonicPhase", "C")
-        assert "Corriente C" in page.locator("#harmonicResult").inner_text()
+        assert "Current C" in page.locator("#harmonicResult").inner_text()
         page.select_option("#harmonicScale", "percent")
         assert "%" in page.locator(".harmonic-axis").get_attribute("aria-label")
         assert sum(kind == "calculate" for kind, _ in request_log) == 1
@@ -178,7 +188,7 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         page.get_by_text("Espectro recuperado.", exact=True).wait_for()
         page.locator("#harmonicRun").click()
         page.get_by_text("Sin espectro completo nuevo. Se conserva el último.", exact=True).wait_for()
-        assert "Antigüedad" in page.locator("#harmonicResult").inner_text()
+        assert "Spectrum age" in page.locator("#harmonicResult").inner_text()
         page.select_option("#storedScope", "selection")
         page.locator("#harmonicRun").click()
         assert request_log[-1][1]["scope"] == "selection"
@@ -188,12 +198,64 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
         page.get_by_text("Espectro recuperado.", exact=True).wait_for()
         from signal_processing.timestamps import timestamp_ns
         assert timestamp_ns(request_log[-1][1]["timestamp_ns"]) == timestamp_ns("2026-11-27T10:30:00.120-05:00")
+        import zipfile
+        with page.expect_download(timeout=45000) as download:
+            page.locator("#saveEvidence").click()
+        with zipfile.ZipFile(download.value.path()) as archive:
+            assert archive.testzip() is None
+            manifest = json.loads(archive.read(next(n for n in archive.namelist() if n.endswith("/metadata.json"))))
+            assert manifest["MeasurePoint"] == MP
+            assert manifest["cursors"]["start_ns"] == calculation["start_ns"]
+            assert manifest["spectra"]["stored"]["window"] != manifest["spectra"]["calculated"]["window"]
+            assert len(manifest["images"]) == 21, manifest
+            assert not manifest["omitted"]
+            import struct
+            for filename in archive.namelist():
+                if filename.endswith(".png"):
+                    assert struct.unpack(">I",archive.read(filename)[16:20])[0] == 2100
+            import base64
+            # Cursor B uses a different orange from phase B. Both cursors must
+            # survive composition, along with the plotted trace and axis labels.
+            wave_name = next(n for n in archive.namelist() if "Voltage" in n and "plane" not in n)
+            if evidence:
+                (evidence / "export-wave.png").write_bytes(archive.read(wave_name))
+            colors = page.evaluate("""async encoded => {
+                const im = new Image(); im.src = 'data:image/png;base64,' + encoded;
+                await im.decode();
+                const ctx = new OffscreenCanvas(im.width, im.height).getContext('2d');
+                ctx.drawImage(im,0,0);
+                const pixels = ctx.getImageData(0,0,im.width,im.height).data;
+                const hits = [0,0];
+                const orangeColumns = new Uint32Array(im.width);
+                for(let i=0;i<pixels.length;i+=4) {
+                    if (pixels[i]===11 && pixels[i+1]===106 && pixels[i+2]===162) hits[0]++;
+                    const x = (i/4) % im.width;
+                    if (x > .90*im.width && pixels[i]>pixels[i+1]+50 && pixels[i+1]>pixels[i+2]+34)
+                        orangeColumns[x]++;
+                }
+                hits[1] = Math.max(...orangeColumns);
+                return hits;
+            }""",base64.b64encode(archive.read(wave_name)).decode())
+            assert colors[0] > 0 and colors[1] > 150
+        missing.add("throughput")
+        with page.expect_download(timeout=45000) as partial:
+            page.locator("#saveEvidence").click()
+        with zipfile.ZipFile(partial.value.path()) as archive:
+            manifest = json.loads(archive.read(next(n for n in archive.namelist() if n.endswith("/metadata.json"))))
+            assert {row["chart"] for row in manifest["omitted"]} == {"throughput"}
+        assert "Exportación parcial" in page.locator("#evidenceStatus").inner_text()
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         if evidence:
             page.screenshot(path=str(evidence / "harmonics-mobile.png"), full_page=True, animations="disabled")
         page.locator('[data-view="wave"]').click()
         page.locator(".u-over").first.wait_for()
+        page.select_option("#measurePoint", MP)
+        page.locator('[data-cycles="6"]').click()
+        with page.expect_download(timeout=45000):
+            page.locator("#saveEvidence").click()
+        calculations = [payload for kind,payload in request_log if kind == "calculate"]
+        assert len(calculations) == 2 and calculations[-1]["start_ns"] != calculation["start_ns"]
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         assert not errors
         browser.close()

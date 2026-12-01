@@ -1,4 +1,4 @@
-import { bogotaTimestamp } from "./selection.js";
+import { utcTimestamp } from "./selection.js";
 import { ApiClient } from "./api.js";
 
 const PALETTE = [
@@ -38,12 +38,12 @@ function setStatus(text, isError = false) {
 
 function fmtEpochUs(epochUs) {
     const us = Number(epochUs);
-    if (!Number.isFinite(us) || us <= 0) return "sin timestamp";
-    return bogotaTimestamp(us) + " (Colombia)";
+    if (!Number.isFinite(us) || us <= 0) return "timestamp unavailable";
+    return utcTimestamp(us) + " (UTC)";
 }
 
 function modeLabel() {
-    return refs.snapshotMode.value === "avg" ? "Promedio en intervalo" : "Ultimo timestamp";
+    return refs.snapshotMode.value === "avg" ? "Interval average" : "Latest timestamp";
 }
 
 function pickRepresentative(series, mode) {
@@ -204,11 +204,11 @@ function renderSignalChart(signal, rows, mode, latestEpoch) {
     head.className = "chart-head";
 
     const title = document.createElement("h3");
-    title.textContent = `Harmonics ${signal === "voltages" ? "Voltajes" : signal === "currents" ? "Corrientes" : signal}`;
+    title.textContent = `Harmonics ${signal === "voltages" ? "Voltage" : signal === "currents" ? "Current" : signal}`;
 
     const info = document.createElement("div");
     info.className = "chart-tooltip";
-    info.textContent = `${mode === "avg" ? "Promedio en intervalo" : "Ultimo timestamp"} | t_ref=${fmtEpochUs(latestEpoch)}`;
+    info.textContent = `${mode === "avg" ? "Interval average" : "Latest timestamp"} | t_ref=${fmtEpochUs(latestEpoch)}`;
 
     head.appendChild(title);
     head.appendChild(info);
@@ -263,7 +263,7 @@ function renderBars(snapshot) {
     const currents = snapshot.harmonicsBySignal.get("currents") || [];
 
     if (!voltages.length && !currents.length) {
-        refs.chartHost.innerHTML = '<article class="chart-card"><div class="chart-meta">Sin datos Harmonics para los filtros actuales.</div></article>';
+        refs.chartHost.innerHTML = '<article class="chart-card"><div class="chart-meta">No harmonic data for the selected filters.</div></article>';
         return;
     }
 
@@ -281,7 +281,7 @@ function renderThd(snapshot) {
 
     const entries = Object.entries(snapshot.thdSummary);
     if (!entries.length) {
-        refs.thdPanel.innerHTML = '<article class="chart-card"><div class="chart-meta">THD no disponible en este rango/filtros.</div></article>';
+        refs.thdPanel.innerHTML = '<article class="chart-card"><div class="chart-meta">THD unavailable for the selected interval and filters.</div></article>';
         return;
     }
 
@@ -309,7 +309,7 @@ function renderThd(snapshot) {
         .forEach(([signal, thd]) => {
             const chip = document.createElement("span");
             chip.className = "metric-chip";
-            const label = signal === "voltages" ? "Voltajes" : signal === "currents" ? "Corrientes" : signal;
+            const label = signal === "voltages" ? "Voltage" : signal === "currents" ? "Current" : signal;
             chip.textContent = `${label}: ${Number(thd).toFixed(4)} %`;
             body.appendChild(chip);
         });
