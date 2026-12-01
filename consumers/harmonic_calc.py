@@ -44,6 +44,7 @@ class Sample:
     trusted: bool | None
     latency_ms: float | None
     offset: int | None
+    segment: str | None
 
 
 @dataclass
@@ -98,7 +99,7 @@ class HarmonicProcessor:
             raise InvalidSample("invalid_sample_or_sampling_metadata") from exc
         return Sample(
             sample_timestamp(value), samples, labels, rate, seq, counter, value.get("timestamp_validated"),
-            latency_ms, offset,
+            latency_ms, offset, value.get("timing_segment"),
         )
 
     def add(self, value, latency_ms=None, offset=None):
@@ -146,6 +147,7 @@ class HarmonicProcessor:
                         settings=self.settings, source_rates=[row.rate for row in rows],
                         sequences=[row.sequence for row in rows], wrapping_counter=all(row.counter for row in rows),
                         trusted_times=[row.trusted for row in rows],
+                        segments=[row.segment for row in rows],
                     )
                 output.append(Spectrum(measure, labels, max(rows, key=lambda row: row.ns).latency_ms, result))
                 stream.start_ns += hop

@@ -465,12 +465,14 @@ def parse_sv_ethernet_frame(
 
     if capture_time is None:
         capture_time = time.time()
+    capture_ns = round(capture_time * 1_000_000_000)
 
     capture_dt = datetime.fromtimestamp(float(capture_time), tz=timezone.utc)
 
     return {
         "schema": "iec61850.sv.frame.v1",
         "capture_time_utc": capture_dt.isoformat(),
+        "capture_timestamp_epoch_ns": int(capture_ns),
         "ethernet": {
             "dst_mac": eth.dst_mac,
             "src_mac": eth.src_mac,
@@ -549,7 +551,11 @@ class KafkaOutput:
         self.samples_captured = 0
         self.samples_delivery_failed = 0
         self.synthetic_dropped = 0
-        self.last_sv_count = {}
+        self.samples_decoded = 0
+        self.last_message_bytes = 0
+        from producer.sv_clock import SampleClock
+        self.clock = SampleClock()
+        self.capture_stats = {}
         self.sv_missing = 0
         self.samples_offered = 0
         self.messages_offered = 0
@@ -582,6 +588,7 @@ class KafkaOutput:
     def _emit_data(self, message, count):
         message["producerKafkaEnqueueTime"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         payload = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.last_message_bytes = len(payload)
         if len(payload) > KAFKA_MESSAGE_MAX_BYTES - 1024:
             raise ValueError("Kafka payload too large; reduce --batch-size or omit raw SV data")
         self._produce(
@@ -613,6 +620,12 @@ class KafkaOutput:
             "batch_size": self.batch_size, "delivery_errors": self.delivery_errors,
             "time_utc": datetime.now(timezone.utc).isoformat(),
         }
+        metric.update(self.capture_stats)
+        metric["samples_decoded"] = self.samples_decoded
+        metric["last_message_bytes"] = self.last_message_bytes
+        metric["pending_samples"] = self.samples_captured-self.samples_acked-self.samples_delivery_failed
+        metric["duplicates"] = self.clock.duplicates
+        metric["out_of_order"] = self.clock.reordered
         try:
             self._produce(self.observer_topic, json.dumps(metric, separators=(",", ":")).encode('utf8'),
                           key=self.producer_id.encode())
@@ -633,19 +646,24 @@ class KafkaOutput:
             decoded = asdu.get("decoded_9_2le", {})
             if not decoded.get("ok"):
                 continue
+            self.samples_decoded += 1
             channels = {ch["name"]: ch for ch in decoded["channels"]}
             last, count = last_counts[asdu.get("sv_id")], asdu.get("smp_cnt")
-            distance = (last - count) % 4800 if last is not None and count is not None else 0
+            distance = max(0,last-count) if last is not None and count is not None else 0
             local = (captured - timedelta(seconds=distance / 4800)).astimezone(ZoneInfo("America/Bogota"))
             origin = "PC_CAPTURE_SV_OFFSET_UNVERIFIED" if distance else "PC_CAPTURE_UNVERIFIED"
             stream = (obj["ethernet"]["src_mac"], obj["sv"]["appid"], asdu.get("sv_id"))
-            previous = self.last_sv_count.get(stream)
-            if count is not None:
-                if previous is not None:
-                    advance = (count - previous) % 4800
-                    if 1 < advance < 2400:
-                        self.sv_missing += advance - 1
-                self.last_sv_count[stream] = count
+            timing = {}
+            if (stream[1:] == (0x4001,"MU01_MU01") and asdu.get("smp_rate") == 80
+                    and count is not None and 0 <= count < 4800):
+                timing = self.clock.observe(stream, asdu.get("conf_rev"), count,obj["capture_timestamp_epoch_ns"])
+                if timing is None:
+                    continue
+                self.sv_missing += timing["missing_before"]
+                origin = "SV_COUNTER_PC_ANCHOR_UNVERIFIED"
+            elif stream[1:] == (0x4001,"MU01_MU01") and stream in self.clock.streams:
+                # Force a segment boundary if the verified rate/counter profile returns.
+                self.clock.streams[stream].revision = -1
             message = {
                 "timeStamp": local.strftime("%Y/%m/%d %H:%M:%S.%f"),
                 "producerSentTime": datetime.now(timezone.utc).strftime("%Y/%m/%d %H:%M:%S.%f"),
@@ -655,7 +673,9 @@ class KafkaOutput:
                 "voltages": [channels[n]["value"] for n in ("Va", "Vb", "Vc")],
                 "source_type": "iec61850_sv", "is_test": False,
                 "timestamp_origin": origin, "timestamp_validated": False,
-                "sample_rate_hz": 4800,
+                **timing,
+                "capture_timestamp_epoch_ns": obj["capture_timestamp_epoch_ns"],
+                "smpCnt": count, "smpSynch": asdu.get("smp_synch"),
                 "sv_metadata": {
                     "capture_time_utc": obj["capture_time_utc"],
                     "appid_hex": obj["sv"]["appid_hex"],
@@ -667,6 +687,9 @@ class KafkaOutput:
             }
             if self.include_raw:
                 message["sv_raw"] = obj["sv"]
+            if timing:
+                from signal_processing.timestamps import rfc3339
+                message["timeStamp"] = rfc3339(timing["sample_timestamp_epoch_ns"])
             self.send(message)
 
     def note_synthetic_drop(self):
@@ -818,7 +841,10 @@ class Consumer:
                 obj["sv"]["asdus"] = [a for a in obj["sv"]["asdus"] if a.get("sv_id") == self.sv_id]
             self._learn_streams(obj)
             if self.kafka_output:
-                self.kafka_output.publish(obj)
+                try:
+                    self.kafka_output.publish(obj)
+                except Exception as exc:
+                    raise RuntimeError("SV publication failed") from exc
 
             if self._fh:
                 self._fh.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -835,6 +861,8 @@ class Consumer:
                     f"streams={len(self.streams)}"
                 )
 
+        except RuntimeError:
+            raise
         except Exception as exc:
             self.errors += 1
             if self.errors <= 10:
@@ -877,6 +905,9 @@ def run_live(args, consumer: Consumer):
     print(f"Capturing on interface: {args.iface}")
     print(f"Profile: {args.profile}")
     print("Kernel filter:", bpf)
+    if os.name == "nt":
+        from producer.sv_capture import capture
+        return capture(args, consumer, bpf)
 
     sniff_kwargs = {
         "iface": args.iface,
@@ -1033,6 +1064,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--list-ifaces", action="store_true", help="List Scapy interfaces and exit")
     p.add_argument("--self-test", action="store_true", help="Run parser self-tests and exit")
     p.add_argument("--require-kafka", action="store_true", help="Fail if no broker is configured")
+    p.add_argument("--queue-seconds", type=int, choices=range(1,31), default=15)
     p.add_argument("--kafka-bootstrap", default=os.getenv("KAFKA_BOOTSTRAP"), help="Kafka host:9093 (optional for SV/PCAP; required for --test/--csv)")
     p.add_argument("--kafka-topic", default=os.getenv("DEFAULT_TOPIC", "CWSproyect"))
     p.add_argument("--include-sv-raw", action="store_true", help="Include full SV decoder output in Kafka messages")

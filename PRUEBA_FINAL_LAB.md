@@ -1,6 +1,6 @@
 # Prueba física IEC 61850
 
-## Paso 1. Preparar e iniciar AWS
+## Paso 1. Verificar y actualizar el stack existente
 
 En PowerShell 5.1, desde la raíz del repositorio, con Npcap instalado en Windows.
 
@@ -9,8 +9,7 @@ python -m pip install -r producer/requirements.txt
 . .\scripts\ensure-auth.ps1
 Ensure-AwsSession -Profile opendss-deployer -Region us-east-2
 .\scripts\check-aws.ps1 -Profile opendss-deployer -Region us-east-2
-.\scripts\deploy.ps1 -Profile opendss-deployer -Region us-east-2
-.\scripts\smoke.ps1 -ProducerMode None
+.\scripts\update-services.ps1 -Services Storage,Harmonics,Interface
 ```
 
 ## Paso 2. Iniciar el monitor web
@@ -27,7 +26,8 @@ En una segunda consola del repositorio.
 ```powershell
 .\scripts\run-producer.ps1 -Mode SV -ListAdapters
 $adaptador = Read-Host 'Adaptador Scapy conectado a la Merging Unit'
-.\scripts\run-producer.ps1 -Mode SV -Interface $adaptador -BatchSize 100 -NoRefresh
+.\scripts\run-producer.ps1 -Mode SV -Interface $adaptador -AppId '0x4001' -SvId MU01_MU01 -BatchSize 960 -QueueSeconds 15 -Duration 300 -NoRefresh
+# Para adquisición continua, omitir -Duration 300. Verificar queue_dropped_frames, npcap_drops y delivery_errors.
 # En producer-rate comprobar que samples_captured, samples_offered y samples_acked aumentan.
 ```
 

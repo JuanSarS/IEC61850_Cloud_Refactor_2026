@@ -5,6 +5,7 @@ param(
  [int]$Duration=10,[ValidateSet('steady','variable')][string]$ThroughputProfile='steady',[string]$Scenario='mixed',[string]$File='',
  [string]$Interface='Ethernet',
  [string]$AppId, [string]$SvId, [string]$DstMac,
+ [ValidateRange(1,30)][int]$QueueSeconds=15,
  [switch]$Loop,
  [switch]$NoRefresh,
  [switch]$ActivePtp,
@@ -17,6 +18,7 @@ $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $envFile=Join-Path $root 'config/producer.env'
 $isMu320 = $Mode -eq 'MU320'
+if ($Mode -eq 'SV' -and -not $PSBoundParameters.ContainsKey('BatchSize')) { $BatchSize=960 }
 if (-not $isMu320 -and ($ActivePtp -or (($SelfTest -or $ListAdapters) -and $Mode -ne 'SV') -or $Mu320Args.Count -or
     $PSBoundParameters.ContainsKey('Mu320Transport'))) { throw 'Las opciones PTP requieren -Mode MU320.' }
 if ($SelfTest -and $ListAdapters) { throw 'Elige -SelfTest o -ListAdapters.' }
@@ -56,6 +58,7 @@ try {
              if ($SelfTest) { $pythonArgs += '--self-test'; break }
              if ($ListAdapters) { $pythonArgs += '--list-ifaces'; break }
              $pythonArgs+=@('--iface',$Interface,'--profile','9-2le','--require-kafka')
+             if ($PSBoundParameters.ContainsKey('QueueSeconds')) { $pythonArgs+=@('--queue-seconds',"$QueueSeconds") }
              if ($AppId) { $pythonArgs+=@('--appid',$AppId) }
              if ($SvId) { $pythonArgs+=@('--sv-id',$SvId) }
              if ($DstMac) { $pythonArgs+=@('--dst-mac',$DstMac) }

@@ -1,12 +1,12 @@
-const utc = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+const bogota = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
-export function utcTimestamp(epochUs, extraNs = null, timeOnly = false) {
+export function bogotaTimestamp(epochUs, extraNs = null, timeOnly = false) {
   if (!Number.isFinite(epochUs)) return "—";
   const micros = Math.round(epochUs) % 1_000_000;
-  const parts = Object.fromEntries(utc.formatToParts(new Date(Math.floor(epochUs / 1000)))
+  const parts = Object.fromEntries(bogota.formatToParts(new Date(Math.floor(epochUs / 1000)))
     .filter(part => part.type !== "literal").map(part => [part.type, part.value]));
   const fraction = String(micros).padStart(6, "0") +
     (extraNs === null ? "" : String(extraNs).padStart(3, "0"));
@@ -35,7 +35,7 @@ export function intervalQuality(times, selection, knownStep = null) {
   const [start, end] = selection;
   const step = knownStep ?? medianStep(times);
   const selected = times.filter(t => start <= t && t < end);
-  const expected = step ? Math.round((end - start) / step) : null;
+  const expected = step ? Math.round((end - start) / (1e6 / 4800)) : null;
   const gaps = step ? selected.filter((t, i) => i > 0 && t - selected[i - 1] > step * 1.5).length : null;
   const coverage = expected > 0 ? Math.min(1, selected.length / expected) : null;
   return { selected, expected, gaps, coverage, cycles: (end - start) * 60 / 1_000_000 };

@@ -12,7 +12,7 @@ function render(data) {
   $("save").disabled=!record;
   if(!record){panel.append(node("p","NO DATA"));return;}
   const elapsed=Math.max(0,(Date.now()-Date.parse(record.time_utc))/1000);
-  panel.append(node("p","Última observación · "+bogota.format(new Date(record.time_utc))+" Colombia · "+elapsed.toFixed(1)+" s"));
+  panel.append(node("p","Última observación · "+bogota.format(new Date(record.time_utc))+" (UTC-05:00) · "+elapsed.toFixed(1)+" s"));
   for(const [key,title] of Object.entries(groups)){
     const section=node("section","");
     panel.append(section);

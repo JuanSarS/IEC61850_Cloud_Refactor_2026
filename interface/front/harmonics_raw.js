@@ -1,4 +1,4 @@
-import { utcTimestamp } from "./selection.js";
+import { bogotaTimestamp } from "./selection.js";
 import { ApiClient } from "./api.js";
 
 const PALETTE = [
@@ -39,7 +39,7 @@ function setStatus(text, isError = false) {
 function fmtEpochUs(epochUs) {
     const us = Number(epochUs);
     if (!Number.isFinite(us) || us <= 0) return "timestamp unavailable";
-    return utcTimestamp(us) + " (UTC)";
+    return bogotaTimestamp(us) + " (UTC-05:00)";
 }
 
 function modeLabel() {

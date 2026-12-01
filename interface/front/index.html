@@ -56,12 +56,12 @@
         </label>
 
         <label>
-          Inicio (UTC−05:00)
+          Inicio (UTC-05:00)
           <input id="startTime" type="datetime-local" step="0.001" disabled />
         </label>
 
         <label>
-          Fin (UTC−05:00)
+          Fin (UTC-05:00)
           <input id="stopTime" type="datetime-local" step="0.001" disabled />
         </label>
 
@@ -106,7 +106,7 @@
         </label>
         <label>Eje temporal
           <select id="timeAxis">
-            <option value="utc" selected>Time (UTC)</option>
+            <option value="utc" selected>Time (UTC-05:00)</option>
             <option value="ms">Relativo (ms)</option>
             <option value="s">Relativo (s)</option>
           </select>
@@ -164,13 +164,14 @@
         <label id="storedScopeWrap">Espectro almacenado
           <select id="storedScope"><option value="latest">Último completo</option><option value="selection">Intervalo A–B</option><option value="historical">Fecha y hora históricas</option></select>
         </label>
-        <label id="historyWrap" hidden>Fecha y hora (UTC−05:00)
+        <label id="historyWrap" hidden>Fecha y hora (UTC-05:00)
           <input id="harmonicHistory" type="datetime-local" step="0.001">
         </label>
         <label>Escala de barras <select id="harmonicScale"><option value="rms">Amplitud RMS</option><option value="percent">% de la fundamental</option></select></label>
       </div>
       <div class="action-row">
         <button id="harmonicRun" type="button">Calcular A–B</button>
+        <button id="compareStored" type="button" hidden>Calcular la misma ventana almacenada</button>
         <label class="field-item"><input id="hideFundamental" type="checkbox"> Ocultar H1 en las barras</label>
         <span id="harmonicStatus" role="status"></span>
       </div>

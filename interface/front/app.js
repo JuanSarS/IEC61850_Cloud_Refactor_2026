@@ -1,7 +1,7 @@
 import { ApiClient } from "./api.js?v=20261127-analysis";
 import { ChartManager } from "./chart_manager.js?v=20261127-analysis";
 
-import { bogotaInput, utcTimestamp } from "./selection.js";
+import { bogotaInput, bogotaTimestamp } from "./selection.js";
 import { capture, dates, persist, safeName } from "./evidence.js";
 
 const STORAGE_KEY = "cws_ts_viewer_state_v3";
@@ -56,8 +56,8 @@ chartManager.onSelection = (selection, locked) => {
   const duration = (selection.end - selection.start) / 1000;
   const quality = selection.coverage == null ? "cadence unavailable" :
     `${(selection.coverage * 100).toFixed(1)}% estimated coverage · ${selection.gaps} gaps`;
-  refs.selectionText.textContent = `A ${utcTimestamp(selection.start, selection.startTail)} · ` +
-    `B ${utcTimestamp(selection.end, selection.endTail)} (UTC) · ` +
+  refs.selectionText.textContent = `A ${bogotaTimestamp(selection.start, selection.startTail)} · ` +
+    `B ${bogotaTimestamp(selection.end, selection.endTail)} (UTC-05:00) · ` +
     `Δ ${duration.toFixed(3)} ms · ${selection.selected.length} samples ${selection.point || ""} · ` +
     `${selection.cycles.toFixed(2)} cycles at 60 Hz · ${quality}`;
 };
@@ -366,7 +366,17 @@ function setHarmonicPoints(schema) {
 
 function formatNs(ns) {
   const exact = BigInt(ns);
-  return utcTimestamp(Number(exact / 1000n), Number(exact % 1000n));
+  return bogotaTimestamp(Number(exact / 1000n), Number(exact % 1000n));
+}
+
+function windowTimes(window) {
+  function instant(ns) {
+    const n = BigInt(ns);
+    const seconds = new Date(Number(n / 1000000000n) * 1000).toISOString().slice(0,19);
+    return {utc:seconds+"."+String(n%1000000000n).padStart(9,"0")+"Z",
+      colombia:formatNs(ns).replace(" ","T")+"-05:00"};
+  }
+  return {start:instant(window.start_ns),end:instant(window.end_ns)};
 }
 
 function renderSpectrum(event, snapshot) {
@@ -383,7 +393,7 @@ function renderSpectrum(event, snapshot) {
   const age = (snapshot?.view ?? currentView) === "stored" ? (Date.now() - Number(BigInt(window.end_ns) / 1000000n)) / 1000 : null;
   const labels = [
     `${result.measure_point} · ${channel.signal === "voltages" ? "Voltage" : "Current"} ${channel.phase}`,
-    `A ${formatNs(window.start_ns)} · B ${formatNs(window.end_ns)} (UTC)`,
+    `A ${formatNs(window.start_ns)} · B ${formatNs(window.end_ns)} (UTC-05:00)`,
     `THD ${channel.thd_percent == null ? "—" : channel.thd_percent.toFixed(3) + "%"} · ` +
       `f₀ nominal ${window.f0_hz ?? 60} Hz · observed ${window.observed_f0_hz?.toFixed(3) ?? "—"} Hz`,
     `Samples: ${window.received_samples ?? "—"} received / ${window.expected_samples ?? "—"} expected · ` +
@@ -391,6 +401,7 @@ function renderSpectrum(event, snapshot) {
     `Quality: ${qualityLabel} · ${window.method}${window.quality_reasons?.length ? " · " + window.quality_reasons.join(", ") : ""}`,
   ];
   if (age !== null) labels.push(`Spectrum age ${age.toFixed(1)} s`);
+  if (window.absolute_clock) labels.push("Absolute time: "+window.absolute_clock+" · Relative time: "+window.relative_clock);
   details.append(...labels.map(text => Object.assign(document.createElement("div"), {textContent: text})));
   host.append(details);
   const percent = analysis.harmonicScale.value === "percent";
@@ -484,6 +495,7 @@ async function runHarmonics() {
 
 function changeView(view) {
   currentView = view;
+  document.getElementById("compareStored").hidden = view !== "stored";
   document.querySelectorAll("[data-view]").forEach(button =>
     button.setAttribute("aria-pressed", String(button.dataset.view === view)));
   analysis.controls.hidden = view !== "wave";
@@ -560,6 +572,21 @@ function selectFieldsByPredicate(predicate) {
 }
 
 function bindEvents() {
+  document.getElementById("compareStored").onclick = async () => {
+    const saved = harmonicResults.stored;
+    if (queryInProgress || !saved || saved.measure_point !== analysis.harmonicPoint.value) return;
+    const query = {measure_point:saved.measure_point,start_ns:saved.window.start_ns,end_ns:saved.window.end_ns};
+    changeView("calculated");
+    queryInProgress = true;
+    try {
+      const result = await api.queryHarmonics("calculate",query);
+      harmonicResults.calculated = result.status==="ok" ? result : null;
+      spectrumQueries.calculated = JSON.stringify(query);
+      renderSpectrum();
+      harmonicStatus(result.status==="ok" ? "Ventana almacenada recalculada." : "Sin muestras en la ventana almacenada.");
+    } catch(error) { harmonicStatus(error.message,true); }
+    finally { queryInProgress=false; }
+  };
   refs.unlockCursor.addEventListener("click", () => chartManager.setSelectionLocked(!chartManager.selectionLocked));
   analysis.activeCursor.addEventListener("change", () => { chartManager.activeCursor = Number(analysis.activeCursor.value); });
   document.querySelectorAll("[data-cycles]").forEach(button => button.addEventListener("click", () =>
@@ -699,13 +726,13 @@ evidenceButton.onclick = async () => {
       nominal_sampling_hz:4800, view:viewOptions(), series:{}, spectra:{}, images:[], omitted:[]};
     meta.chart_settings = {};
     const labels = [mp+" · "+displayedQuery.mode+" · 60 Hz",
-      "Visible interval (UTC): "+utcTimestamp(interval[0])+" — "+utcTimestamp(interval[1]),
+      "Visible interval (UTC-05:00): "+bogotaTimestamp(interval[0])+" — "+bogotaTimestamp(interval[1]),
       ab ? "A "+formatNs(ab.start_ns)+" · B "+formatNs(ab.end_ns)+" · Δ "+((selection.end-selection.start)/1000)+" ms" : "No A–B selection"];
     if (ab && plot) labels.push("Time from series origin · A "+((selection.start-plot.__origin)/1000)+" ms · B "+((selection.end-plot.__origin)/1000)+" ms");
     const images = {};
     const omit = (chart,reason) => meta.omitted.push({chart,status:"NO DATA",reason});
-    const add = (title,element) => {
-      const name = String(meta.images.length+1).padStart(2,"0")+"_"+safeName(title)+".png";
+    const add = (title,element,filename) => {
+      const name = filename || String(meta.images.length+1).padStart(2,"0")+"_"+safeName(title)+".png";
       images[name] = capture(element,[title,...labels]);
       meta.images.push(name);
     };
@@ -813,12 +840,13 @@ evidenceButton.onclick = async () => {
         const result = cached || await api.queryHarmonics(view==="stored"?"stored":"calculate",query);
         if (result.status!=="ok") throw Error("Sin espectro completo");
         meta.spectra[view] = {query,window:result.window,scale:analysis.harmonicScale.value,
-          hide_fundamental:analysis.hideFundamental.checked,channels:[]};
+          hide_fundamental:analysis.hideFundamental.checked,channels:[], interval:windowTimes(result.window)};
+        if (result.window.quality==="invalid") throw Error(result.window.quality_reasons?.join(", ") || "Invalid spectrum");
         for (const channel of result.channels) {
-          const title = [view,channel.signal,channel.phase].join("_");
+          const title = `${view === "stored" ? "Stored" : "Calculated"} Harmonics ${channel.signal === "voltages" ? "Voltage" : "Current"} Phase ${channel.phase}`;
           renderSpectrum(null,{host,result,view,channel});
           if (!host.querySelector(".harmonic-col")) { omit(title,"Sin órdenes visibles"); continue; }
-          add(title+" ("+(analysis.harmonicScale.value==="percent"?"%":channel.unit || "source units")+")",host);
+          add(title+" ("+(analysis.harmonicScale.value==="percent"?"%":channel.unit || "source units")+")",host,title.replaceAll(" ","_")+".png");
           meta.spectra[view].channels.push({signal:channel.signal,phase:channel.phase,unit:channel.unit,thd_percent:channel.thd_percent});
         }
       } catch (error) { omit(view,error.message); }

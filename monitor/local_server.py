@@ -48,7 +48,7 @@ def save(data, server, admin):
         raise ValueError("JSON demasiado grande")
     images = {}
     for name, encoded in data["images"].items():
-        if not re.fullmatch(r'[0-9]{2}_[A-Za-z0-9_-]{1,100}\.png', name):
+        if not re.fullmatch(r'(?:[0-9]{2}_[A-Za-z0-9_-]{1,100}|(?:Calculated|Stored)_Harmonics_(?:Voltage|Current)_Phase_[ABC])\.png', name):
             raise ValueError("Nombre PNG no permitido")
         png = base64.b64decode(encoded, validate=True)
         if (not png.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR') or len(png) < 57
@@ -149,6 +149,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--activity', type=int, default=8)
+    parser.add_argument('--resume-session', help='Existing local monitor session name')
+    parser.add_argument('--no-browser', action='store_true')
     args = parser.parse_args()
     env = (ROOT / 'config/producer.env').read_text(encoding='utf-8-sig')
     url = re.search(r'^UI_PUBLIC_URL=(http://[0-9.]+:8080)\s*$', env, re.M)
@@ -163,16 +165,25 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             server.upstream = urlsplit(url[1]).netloc
             server.last_session = None
-            server.session = directory(OUTPUT / 'monitor', datetime.now(CO).strftime('%Y-%m-%d_%H-%M-%S'))
+            if args.resume_session:
+                if not re.fullmatch(r'\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:_\d+)?',args.resume_session):
+                    parser.error('Invalid local session')
+                server.session = OUTPUT / 'monitor' / args.resume_session
+                if server.session != server.session.resolve() or not (server.session/'metrics.ndjson').is_file():
+                    parser.error('Missing local history')
+            else:
+                server.session = directory(OUTPUT / 'monitor', datetime.now(CO).strftime('%Y-%m-%d_%H-%M-%S'))
             history = server.session / 'metrics.ndjson'
             stop = state / 'collector.stop'
             stop.unlink(missing_ok=True)
             print(history, flush=True)
-            with subprocess.Popen(['powershell.exe', '-NoProfile', '-File', str(ROOT / 'scripts/loki_monitor.ps1'),
+            with (state/'collector-errors.log').open('ab') as errors, subprocess.Popen(
+                    ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-File', str(ROOT / 'scripts/loki_monitor.ps1'),
                     '-ExportPath', str(history), '-RefreshSeconds', str(args.activity), '-StopFile', str(stop)], cwd=ROOT,
-                    creationflags=subprocess.CREATE_NO_WINDOW) as server.collector:
+                    stdout=subprocess.DEVNULL, stderr=errors, creationflags=subprocess.CREATE_NO_WINDOW) as server.collector:
                 try:
-                    webbrowser.open(f'http://127.0.0.1:{args.port}/monitor')
+                    if not args.no_browser:
+                        webbrowser.open(f'http://127.0.0.1:{args.port}/monitor')
                     server.serve_forever()
                 except KeyboardInterrupt:
                     pass

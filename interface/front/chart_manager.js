@@ -1,6 +1,6 @@
 import uPlot from "https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.esm.js";
 
-import { utcTimestamp, intervalQuality, medianStep, nsString, quickInterval } from "./selection.js";
+import { bogotaTimestamp, intervalQuality, medianStep, nsString, quickInterval } from "./selection.js";
 
 const PALETTE = [
   "#0b6aa2",
@@ -114,7 +114,7 @@ function alignGroup(seriesList, originEpoch = null, markGaps = false) {
   };
 }
 
-const fmtEpochUs = utcTimestamp;
+const fmtEpochUs = bogotaTimestamp;
 
 function addPanZoom(plot) {
   const over = plot.root.querySelector(".u-over");
@@ -844,7 +844,7 @@ export class ChartManager {
         axes: [
           {
             space: 125,
-            label: this.options.timeAxis === "utc" ? "Time (UTC)" : `Relative time (${this.options.timeAxis})`,
+            label: this.options.timeAxis === "utc" ? "Time (UTC-05:00)" : `Relative time (${this.options.timeAxis})`,
             values: (u, splits) => splits.map(v => {
               if (this.options.timeAxis === "utc") {
                 const ts = fmtEpochUs(Math.round((u.__origin ?? aligned.origin) + v), null, true);

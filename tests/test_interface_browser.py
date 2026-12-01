@@ -205,6 +205,12 @@ def test_responsive_interface_cursors_clarke_and_both_harmonic_views(tmp_path, m
             assert archive.testzip() is None
             manifest = json.loads(archive.read(next(n for n in archive.namelist() if n.endswith("/metadata.json"))))
             assert manifest["MeasurePoint"] == MP
+            assert {f"{kind}_Harmonics_{signal}_Phase_{phase}.png" for kind in ("Stored","Calculated")
+                    for signal in ("Voltage","Current") for phase in "ABC"} <= set(manifest["images"])
+            assert manifest["spectra"]["stored"]["interval"]["end"]["colombia"].endswith("-05:00")
+            clock = page.evaluate("""async () => (await import('/selection.js')).bogotaTimestamp(
+                Date.parse('2026-12-02T02:00:00Z')*1000+123,456)""")
+            assert clock == "2026-12-01 21:00:00.000123456"
             assert manifest["cursors"]["start_ns"] == calculation["start_ns"]
             assert manifest["spectra"]["stored"]["window"] != manifest["spectra"]["calculated"]["window"]
             assert len(manifest["images"]) == 21, manifest

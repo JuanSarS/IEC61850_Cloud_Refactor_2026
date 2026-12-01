@@ -56,7 +56,7 @@ class HarmonicResult:
     expected_samples: int | None
     received_samples: int
     unique_samples: int
-    coverage: float
+    coverage: float | None
     quality: str
     reasons: tuple[str, ...]
     method: str
@@ -67,6 +67,7 @@ class HarmonicResult:
     percent: np.ndarray | None = None
     thd_percent: np.ndarray | None = None
     nominal_f0_hz: float = FUNDAMENTAL_HZ
+    relative_grid: bool = False
 
 
 def _sampling_intervals(t, rates, sequences, counter, nominal_fs):
@@ -157,7 +158,7 @@ def _observed_fundamental(values, fs, duration):
 
 def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
                    settings=HarmonicSettings(), source_rates=None, sequences=None,
-                   wrapping_counter=False, trusted_times=None) -> HarmonicResult:
+                   wrapping_counter=False, trusted_times=None, segments=None) -> HarmonicResult:
     """Analyze [start_ns, end_ns). Optional per-row metadata uses None for unknown."""
     stamps = np.asarray(timestamps_ns, dtype=np.int64)
     values = np.asarray(channels, dtype=float)
@@ -181,11 +182,12 @@ def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
     t = (stamps[selected] - start_ns).astype(float) / SECOND_NS
     values = values[selected]
     duration = (end_ns - start_ns) / SECOND_NS
-    if trusted_times is not None and any(trusted_times[i] is not None and not trusted_times[i] for i in selected):
+    verified_grid = bool(segments is not None and count and all(segments[i] for i in selected))
+    if not verified_grid and trusted_times is not None and any(trusted_times[i] is not None and not trusted_times[i] for i in selected):
         reasons.append("unverified_sample_clock")
 
     fs = expected = None
-    coverage = 0.0
+    coverage = None
 
     def invalid(reason):
         return HarmonicResult(start_ns, end_ns, fs, expected, received, count, coverage,
@@ -195,7 +197,12 @@ def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
         return invalid("insufficient_or_nonfinite_samples")
     if "conflicting_duplicates" in reasons:
         return invalid("ambiguous_sample_values")
+    if segments is not None and len({segments[i] for i in selected}) > 1:
+        return invalid("multiple_clock_segments")
     rates = np.asarray(source_rates, dtype=float)[selected] if source_rates is not None else None
+    if rates is not None and np.all(np.isfinite(rates)) and np.all(rates == rates[0]) and rates[0] > 0:
+        expected = max(1, round(duration * rates[0]))
+        coverage = min(1., count / expected)
     seq = np.asarray(sequences, dtype=float)[selected] if sequences is not None else None
     fs, steps, error = _sampling_intervals(t, rates, seq, wrapping_counter, settings.nominal_fs_hz)
     if error:
@@ -203,7 +210,10 @@ def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
     expected = max(1, round(duration * fs))
     coverage = min(1.0, count / expected)
     edge_gap = max(t[0], duration - t[-1])
-    if coverage < settings.min_coverage or count > expected + 1:
+    minimum = float(os.getenv("HARM_SV_MIN_COVERAGE", "0.70")) if verified_grid else settings.min_coverage
+    if not .70 <= minimum <= 1 and verified_grid:
+        raise ValueError("HARM_SV_MIN_COVERAGE must be 0.70..1")
+    if coverage < minimum or count > expected + 1:
         return invalid("insufficient_coverage" if count <= expected + 1 else "inconsistent_coverage")
     if max(np.diff(t).max(), edge_gap) * fs > settings.max_gap_intervals + .05:
         return invalid("timestamp_discontinuity")
@@ -245,6 +255,11 @@ def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
         fitted, _, rank, singular = np.linalg.lstsq(design, values_fit, rcond=None)
         if rank != design.shape[1] or singular[0] > 100 * singular[-1]:
             return invalid("ill_conditioned_harmonic_fit")
+        if coverage < settings.min_coverage:
+            residual = np.linalg.norm(design @ fitted - values_fit,axis=0)
+            signal = np.linalg.norm(values_fit-values_fit.mean(axis=0),axis=0)
+            if np.any(residual > .10 * signal):
+                return invalid("excessive_fit_residual")
         coeff = fitted[1:max_order + 1] - 1j * fitted[max_order + 1:]
         method = "least_squares"
         if not uniform and "missing_samples" not in reasons:
@@ -255,12 +270,14 @@ def analyze_window(timestamps_ns, channels, start_ns: int, end_ns: int, *,
     floor = np.maximum(np.max(rms, axis=0) * 1e-6, np.finfo(float).eps)
     phase[rms <= floor] = np.nan
     fundamental = np.where(rms[0] > floor, rms[0], np.nan)
+    if verified_grid and not np.isfinite(fundamental).all():
+        return invalid("unresolved_fundamental")
     percent = 100 * rms / fundamental
     thd = 100 * np.linalg.norm(rms[1:], axis=0) / fundamental if max_order > 1 else np.full(values.shape[1], np.nan)
     observed = _observed_fundamental(values, fs, duration) if uniform else None
     return HarmonicResult(start_ns, end_ns, fs, expected, received, count, coverage,
                           "degraded" if reasons else "valid", tuple(reasons), method, max_order,
-                          observed, rms, phase, percent, thd)
+                          observed, rms, phase, percent, thd, relative_grid=verified_grid)
 
 
 def channel_spectrum(result, index):
@@ -282,6 +299,8 @@ def channel_spectrum(result, index):
 
 def window_metadata(result):
     return {
+        **({"relative_clock":"SV counter grid", "absolute_clock":"unverified PC anchor",
+            "timestamp_origins":["SV_COUNTER_PC_ANCHOR_UNVERIFIED"]} if result.relative_grid else {}),
         # JSON integers in epoch nanoseconds cannot be represented exactly in browsers.
         "start_ns": str(result.start_ns), "end_ns": str(result.end_ns),
         "f0_hz": result.nominal_f0_hz, "observed_f0_hz": result.observed_f0_hz,

@@ -11,7 +11,7 @@ function python {
 try {
     $env:KAFKA_BOOTSTRAP='127.0.0.1:1'
     & $wrapper -Mode SV -NoRefresh -Interface 'Lab Ethernet' -AppId '0x4000' -SvId LAB -DstMac '01:0c:cd:04:00:01' -Duration 5
-    $expected='sv_consumer_generic.py|--batch-size|100|--iface|Lab Ethernet|--profile|9-2le|--require-kafka|--appid|0x4000|--sv-id|LAB|--dst-mac|01:0c:cd:04:00:01|--duration|5'
+    $expected='sv_consumer_generic.py|--batch-size|960|--iface|Lab Ethernet|--profile|9-2le|--require-kafka|--appid|0x4000|--sv-id|LAB|--dst-mac|01:0c:cd:04:00:01|--duration|5'
     if (($arguments -join '|') -ne $expected) { throw "Unexpected arguments: $arguments" }
     & $wrapper -Mode SV -NoRefresh
     if ($arguments.Contains('--duration')) { throw 'Unexpected SV timeout' }

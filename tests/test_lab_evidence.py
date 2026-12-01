@@ -33,7 +33,7 @@ def test_sv_mixed_station_and_sample_times():
     output = sv.KafkaOutput.__new__(sv.KafkaOutput)
     collected = []
     output.include_raw = False
-    output.last_sv_count = {}
+    output.samples_decoded = 0
     output.sv_missing = 0
     output.send = collected.append
     frame = sv._build_test_frame(3, vlan=True).replace(b"TESTMU01", b"OTHER_MU", 1)
