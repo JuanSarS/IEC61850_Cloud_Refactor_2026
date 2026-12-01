@@ -25,15 +25,15 @@ function inferGroup(measurement, series) {
   const unit = ({"mensajes/s":"messages/s","muestras/s":"samples/s"}[series.unit] || series.unit) || "source units";
 
   if (measurement === "Measurements") {
-    if (field.startsWith("V_")) return `Voltage (${unit})`;
-    if (field.startsWith("I_")) return `Current (${unit})`;
-    if (field === "latency_ms") return "Latency (ms)";
+    if (field.startsWith("V_")) return `Three-Phase Voltage (${unit})`;
+    if (field.startsWith("I_")) return `Three-Phase Current (${unit})`;
+    if (field === "latency_ms") return "Signed Latency (ms)";
   }
 
   if (measurement === "ClarkeMeasurements") {
-    if (field.endsWith("_v")) return `Clarke Voltage (${unit})`;
-    if (field.endsWith("_i")) return `Clarke Current (${unit})`;
-    if (field === "latency_ms") return "Latency (ms)";
+    if (field.endsWith("_v")) return `Clarke Voltage Components (${unit})`;
+    if (field.endsWith("_i")) return `Clarke Current Components (${unit})`;
+    if (field === "latency_ms") return "Signed Latency (ms)";
   }
 
   if (measurement === "HarmonicEstimation") {
@@ -48,8 +48,8 @@ function inferGroup(measurement, series) {
     return "Harmonics";
   }
 
-  if (measurement === "latency") return "Consumer latency (ms)";
-  if (measurement === "throughput") return `Consumer throughput (${unit})`;
+  if (measurement === "latency") return "Consumer Latency (ms)";
+  if (measurement === "throughput") return `Processing Throughput (${unit})`;
 
   return "Series";
 }
@@ -621,7 +621,7 @@ export class ChartManager {
     for (const [mp, bucket] of buckets) {
       for (const [kind, ax, by] of [["Voltage", "alpha_v", "beta_v"], ["Current", "alpha_i", "beta_i"]]) {
         if (!bucket[ax] || !bucket[by]) continue;
-        const key = `Clarke α–β plane ${kind} (MP=${mp})`;
+        const key = `${kind} αβ Trajectory (MP=${mp})`;
         activeKeys.add(key);
         const y = new Map(bucket[by].epoch_us.map((t, i) => [t, bucket[by].values[i]]));
         const points = [];

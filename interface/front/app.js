@@ -424,6 +424,13 @@ function renderSpectrum(event, snapshot) {
   }
   frame.append(bars);
   host.append(frame);
+  const axisLabel = document.createElement("div");
+  axisLabel.className = "chart-meta";
+  axisLabel.textContent = "Harmonic Order | " +
+    (percent ? "Magnitude (% of Fundamental)" :
+    "RMS Magnitude (" + unit + ")");
+  host.append(axisLabel);
+
 }
 
 async function runHarmonics() {
